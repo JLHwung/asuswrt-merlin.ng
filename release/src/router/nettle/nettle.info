@@ -1,4 +1,4 @@
-This is nettle.info, produced by makeinfo version 6.3 from
+This is nettle.info, produced by makeinfo version 6.7 from
 nettle.texinfo.
 
 This manual is for the Nettle library (version 3.4), a low-level
@@ -15,7 +15,7 @@ START-INFO-DIR-ENTRY
 END-INFO-DIR-ENTRY
 
 
-File: nettle.info,  Node: Top,  Next: Introduction,  Prev: (dir),  Up: (dir)
+File: nettle.info,  Node: Top,  Next: Introduction,  Up: (dir)
 
 Nettle
 ******
@@ -40,6 +40,7 @@ cryptographic library.
 * Conventions::                 General interface conventions.
 * Example::                     An example program.
 * Linking::                     Linking with libnettle and libhogweed.
+* Compatibility::               On API and ABI compatibility between versions.
 * Reference::                   All Nettle functions and features.
 * Nettle soup::                 For the serious nettle hacker.
 * Installation::                How to install Nettle.
@@ -49,35 +50,63 @@ cryptographic library.
 
 Reference
 
-* Hash functions::              
-* Cipher functions::            
-* Cipher modes::                
-* Keyed hash functions::        
-* Key derivation functions::    
-* Public-key algorithms::       
-* Randomness::                  
-* ASCII encoding::              
-* Miscellaneous functions::     
-* Compatibility functions::     
+* Hash functions::
+* Cipher functions::
+* Cipher modes::
+* Authenticated encryption::
+* Keyed hash functions::
+* Key derivation functions::
+* Public-key algorithms::
+* Randomness::
+* ASCII encoding::
+* Miscellaneous functions::
+* Compatibility functions::
 
 Hash functions
 
 * Recommended hash functions::
+* Miscellaneous hash functions::
 * Legacy hash functions::
 * nettle_hash abstraction::
 
+Cipher functions
+
+* AES::
+* Arcfour::
+* Arctwo::
+* Blowfish::
+* Camellia::
+* CAST128::
+* ChaCha::
+* DES::
+* DES3::
+* Salsa20::
+* Serpent::
+* Twofish::
+* nettle_cipher abstraction::
+
 Cipher modes
 
-* CBC::                         
-* CTR::                         
-* CFB::
-* GCM::                         
-* CCM::                         
+* CBC::
+* CTR::
+* CFB and CFB8::
+* XTS::
+
+Authenticated encryption with associated data
+
+* EAX::
+* GCM::
+* CCM::
+* ChaCha-Poly1305::
+* SIV-CMAC::
+* nettle_aead abstraction::
 
 Keyed Hash Functions
 
 * HMAC::
 * UMAC::
+* CMAC::
+* Poly1305::
 
 Public-key algorithms
 
@@ -89,7 +118,8 @@ Elliptic curves
 
 * Side-channel silence::
 * ECDSA::
-* Curve 25519::
+* GOSTDSA::
+* Curve 25519 and Curve 448::
 
 
 
@@ -146,123 +176,6 @@ or in part, e.g., into documentation of programs that build on Nettle.
 Attribution, as well as contribution of improvements to the text, is of
 course appreciated, but it is not required.
 
-   A list of the supported algorithms, their origins, and exceptions to
-the above licensing:
-
-_AES_
-     The implementation of the AES cipher (also known as rijndael) is
-     written by Rafael Sevilla.  Assembler for x86 by Rafael Sevilla and
-     Niels Möller, Sparc assembler by Niels Möller.
-
-_ARCFOUR_
-     The implementation of the ARCFOUR (also known as RC4) cipher is
-     written by Niels Möller.
-
-_ARCTWO_
-     The implementation of the ARCTWO (also known as RC2) cipher is
-     written by Nikos Mavroyanopoulos and modified by Werner Koch and
-     Simon Josefsson.
-
-_BLOWFISH_
-     The implementation of the BLOWFISH cipher is written by Werner
-     Koch, copyright owned by the Free Software Foundation.  Also hacked
-     by Simon Josefsson and Niels Möller.
-
-_CAMELLIA_
-     The C implementation is by Nippon Telegraph and Telephone
-     Corporation (NTT), heavily modified by Niels Möller.  Assembler for
-     x86 and x86_64 by Niels Möller.
-
-_CAST128_
-     The implementation of the CAST128 cipher is written by Steve Reid.
-     Released into the public domain.
-
-_CHACHA_
-     Implemented by Joachim Strömbergson, based on the implementation of
-     SALSA20 (see below).  Assembly for x86_64 by Niels Möller.
-
-_DES_
-     The implementation of the DES cipher is written by Dana L. How, and
-     released under the LGPL, version 2 or later.
-
-_GOSTHASH94_
-     The C implementation of the GOST94 message digest is written by
-     Aleksey Kravchenko and was ported from the rhash library by Nikos
-     Mavrogiannopoulos.  It is released under the MIT license.
-
-_MD2_
-     The implementation of MD2 is written by Andrew Kuchling, and hacked
-     some by Andreas Sigfridsson and Niels Möller.  Python Cryptography
-     Toolkit license (essentially public domain).
-
-_MD4_
-     This is almost the same code as for MD5 below, with modifications
-     by Marcus Comstedt.  Released into the public domain.
-
-_MD5_
-     The implementation of the MD5 message digest is written by Colin
-     Plumb.  It has been hacked some more by Andrew Kuchling and Niels
-     Möller.  Released into the public domain.
-
-_PBKDF2_
-     The C implementation of PBKDF2 is based on earlier work for Shishi
-     and GnuTLS by Simon Josefsson.
-
-_RIPEMD160_
-     The implementation of RIPEMD160 message digest is based on the code
-     in libgcrypt, copyright owned by the Free Software Foundation.
-     Ported to Nettle by Andres Mejia.
-
-_SALSA20_
-     The C implementation of SALSA20 is based on D. J. Bernstein’s
-     reference implementation (in the public domain), adapted to Nettle
-     by Simon Josefsson, and heavily modified by Niels Möller.  Assembly
-     for x86_64 and ARM by Niels Möller.
-
-_SERPENT_
-     The implementation of the SERPENT cipher is based on the code in
-     libgcrypt, copyright owned by the Free Software Foundation.
-     Adapted to Nettle by Simon Josefsson and heavily modified by Niels
-     Möller.  Assembly for x86_64 by Niels Möller.
-
-_POLY1305_
-     Based on the implementation by Andrew M. (floodyberry), modified by
-     Nikos Mavrogiannopoulos and Niels Möller.  Assembly for x86_64 by
-     Niels Möller.
-
-_SHA1_
-     The C implementation of the SHA1 message digest is written by Peter
-     Gutmann, and hacked some more by Andrew Kuchling and Niels Möller.
-     Released into the public domain.  Assembler for x86, x86_64 and ARM
-     by Niels Möller, released under the LGPL.
-
-_SHA2_
-     Written by Niels Möller, using Peter Gutmann’s SHA1 code as a
-     model.
-
-_SHA3_
-     Written by Niels Möller.
-
-_TWOFISH_
-     The implementation of the TWOFISH cipher is written by Ruud de
-     Rooij.
-
-_UMAC_
-     Written by Niels Möller.
-
-_RSA_
-     Written by Niels Möller.  Uses the GMP library for bignum
-     operations.
-
-_DSA_
-     Written by Niels Möller.  Uses the GMP library for bignum
-     operations.
-
-_ECDSA_
-     Written by Niels Möller.  Uses the GMP library for bignum
-     operations.  Development of Nettle’s ECC support was funded by the
-     .SE Internet Fund.
-
 
 File: nettle.info,  Node: Conventions,  Next: Example,  Prev: Copyright,  Up: Top
 
@@ -317,29 +230,29 @@ Nettle.
 
      #include <stdio.h>
      #include <stdlib.h>
-
+     
      #include <nettle/sha1.h>
-
+     
      #define BUF_SIZE 1000
-
+     
      static void
      display_hex(unsigned length, uint8_t *data)
      {
        unsigned i;
-
+     
        for (i = 0; i<length; i++)
          printf("%02x ", data[i]);
-
+     
        printf("\n");
      }
-
+     
      int
      main(int argc, char **argv)
      {
        struct sha1_ctx ctx;
        uint8_t buffer[BUF_SIZE];
        uint8_t digest[SHA1_DIGEST_SIZE];
-
+       
        sha1_init(&ctx);
        for (;;)
        {
@@ -350,11 +263,11 @@ Nettle.
        }
        if (ferror(stdin))
          return EXIT_FAILURE;
-
+     
        sha1_digest(&ctx, SHA1_DIGEST_SIZE, digest);
-
+     
        display_hex(SHA1_DIGEST_SIZE, digest);
-       return EXIT_SUCCESS;
+       return EXIT_SUCCESS;  
      }
 
    On a typical Unix system, this program can be compiled and linked
@@ -362,7 +275,7 @@ with the command line
      gcc sha-example.c -o sha-example -lnettle
 
 
-File: nettle.info,  Node: Linking,  Next: Reference,  Prev: Example,  Up: Top
+File: nettle.info,  Node: Linking,  Next: Compatibility,  Prev: Example,  Up: Top
 
 5 Linking
 *********
@@ -381,31 +294,95 @@ sufficient to link with just ‘-lhogweed’, and the loader will resolve
 the dependencies automatically.
 
 
-File: nettle.info,  Node: Reference,  Next: Nettle soup,  Prev: Linking,  Up: Top
+File: nettle.info,  Node: Compatibility,  Next: Reference,  Prev: Linking,  Up: Top
 
-6 Reference
+6 Compatibility
+***************
+
+When you write a program using the Nettle library, it’s desirable to
+have it work together not only with exactly the same version of Nettle
+you had at hand, but with other current and future versions.  If a
+different version of Nettle is used at compile time, i.e., you recompile
+it using the header and library files belonging to a different version,
+we talk about API compatibility (for Application Programming Interface).
+If a different version of Nettle isn’t used until link time, we talk
+about ABI compatibility (Application Binary Interface) or binary
+compatibility.  ABI compatibility matters mainly when using dynamic
+linking with a shared library.  E.g., a user has an executable linking
+at run-time with ‘libnettle.so’, and then updates to a later version of
+the shared library, without updating or recompiling the executable.
+
+   Nettle aims to provide backwards compatibility, i.e., a program
+written for a particular version of the Nettle library should usually
+work fine with later version of the library.  Note that the opposite is
+not supported: The program should _not_ be expected to work with older
+versions of the Nettle library; and ABI breakage can be unobvious.  E.g,
+the later version may define a new library symbol, and let header files
+redefine an old API name as an alias for the new symbol.  If the later
+version ensures that the old symbol is still defined in the library,
+this change is backwards compatible: A program compiled using headers
+from the older version can be successfully linked with either version of
+the library.  But if you compile the same program using headers from the
+later version of the library, and attempt to link with the older
+version, you’ll get an undefined reference to the new symbol.
+
+   API compatibility is rarely broken; exceptions are noted in the NEWS
+file.  For example, the key size argument to the function
+‘cast128_set_key’ was dropped in the Nettle-3.0 release, and all
+programs using that function had to be updated to work with the new
+version.
+
+   ABI compatibility is broken occasionally.  This is also noted in the
+NEWS file, and the name of the shared library is updated to prevent
+accidental run-time linking with the wrong version.  All programs have
+to be recompiled before they can link with the new version.  Since names
+are different, multiple versions can be installed on the same system,
+with a mix of programs linking to one version or the other.
+
+   Under some circumstances, it is possible to have a single program
+linking dynamically with two binary incompatible versions of the Nettle
+library, thanks to the use of symbol versioning.  Consider a program
+calling functions in both Nettle and GnuTLS. For the direct dependency
+on Nettle, the program is linked with a particular version of the Nettle
+shared library.  GnuTLS uses Nettle internally, but does not expose any
+Nettle data structures or the like in its own ABI. In this situation,
+the GnuTLS shared library may link with a different version of the
+Nettle library.  Then both versions of the Nettle library will be loaded
+into the program’s address space, and each reference to a symbol will be
+resolved to the correct version.
+
+   Finally, some of Nettle’s symbols are internal.  They carry a leading
+underscore, and are not declared in installed header files.  They can be
+used for local or experimental purposes, but programs referring directly
+to those symbols get neither API nor ABI compatibility, not even between
+minor versions.
+
+
+File: nettle.info,  Node: Reference,  Next: Nettle soup,  Prev: Compatibility,  Up: Top
+
+7 Reference
 ***********
 
 This chapter describes all the Nettle functions, grouped by family.
 
 * Menu:
 
-* Hash functions::              
-* Cipher functions::            
-* Cipher modes::                
+* Hash functions::
+* Cipher functions::
+* Cipher modes::
 * Authenticated encryption::
-* Keyed hash functions::        
-* Key derivation functions::    
-* Public-key algorithms::       
-* Randomness::                  
-* ASCII encoding::              
-* Miscellaneous functions::     
-* Compatibility functions::     
+* Keyed hash functions::
+* Key derivation functions::
+* Public-key algorithms::
+* Randomness::
+* ASCII encoding::
+* Miscellaneous functions::
+* Compatibility functions::
 
 
-File: nettle.info,  Node: Hash functions,  Next: Cipher functions,  Prev: Reference,  Up: Reference
+File: nettle.info,  Node: Hash functions,  Next: Cipher functions,  Up: Reference
 
-6.1 Hash functions
+7.1 Hash functions
 ==================
 
 A cryptographic “hash function” is a function that takes variable size
@@ -438,20 +415,21 @@ candidates may also be reasonable alternatives.
 * Menu:
 
 * Recommended hash functions::
+* Miscellaneous hash functions::
 * Legacy hash functions::
 * nettle_hash abstraction::
 
 
-File: nettle.info,  Node: Recommended hash functions,  Next: Legacy hash functions,  Up: Hash functions
+File: nettle.info,  Node: Recommended hash functions,  Next: Miscellaneous hash functions,  Up: Hash functions
 
-6.1.1 Recommended hash functions
+7.1.1 Recommended hash functions
 --------------------------------
 
 The following hash functions have no known weaknesses, and are suitable
 for new applications.  The SHA2 family of hash functions were specified
 by “NIST”, intended as a replacement for SHA1.
 
-6.1.1.1 SHA256
+7.1.1.1 SHA256
 ..............
 
 SHA256 is a member of the SHA2 family.  It outputs hash values of 256
@@ -485,7 +463,7 @@ bits, or 32 octets.  Nettle defines SHA256 in ‘<nettle/sha2.h>’.
    Earlier versions of nettle defined SHA256 in the header file
 ‘<nettle/sha.h>’, which is now deprecated, but kept for compatibility.
 
-6.1.1.2 SHA224
+7.1.1.2 SHA224
 ..............
 
 SHA224 is a variant of SHA256, with a different initial state, and with
@@ -518,7 +496,7 @@ compatibility).
      This function also resets the context in the same way as
      ‘sha224_init’.
 
-6.1.1.3 SHA512
+7.1.1.3 SHA512
 ..............
 
 SHA512 is a larger sibling to SHA256, with a very similar structure but
@@ -553,7 +531,7 @@ octets.  Nettle defines SHA512 in ‘<nettle/sha2.h>’ (and in
      This function also resets the context in the same way as
      ‘sha512_init’.
 
-6.1.1.4 SHA384 and other variants of SHA512
+7.1.1.4 SHA384 and other variants of SHA512
 ...........................................
 
 Several variants of SHA512 have been defined, with a different initial
@@ -611,7 +589,7 @@ respectively.  Nettle defines these in ‘<nettle/sha2.h>’ (and in
      These function also reset the context in the same way as the
      corresponding init function.
 
-6.1.1.5 SHA3-224
+7.1.1.5 SHA3-224
 ................
 
 The SHA3 hash functions were specified by NIST in response to weaknesses
@@ -623,7 +601,7 @@ different from all widely used earlier hash functions.  Like SHA2, there
 are several variants, with output sizes of 224, 256, 384 and 512 bits
 (28, 32, 48 and 64 octets, respectively).  In August 2015, it was
 formally standardized by NIST, as FIPS 202,
-<http://dx.doi.org/10.6028/NIST.FIPS.202>.
+<https://dx.doi.org/10.6028/NIST.FIPS.202>.
 
    Note that the SHA3 implementation in earlier versions of Nettle was
 based on the specification at the time Keccak was announced as the
@@ -662,7 +640,7 @@ the standard.
 
      This function also resets the context.
 
-6.1.1.6 SHA3-256
+7.1.1.6 SHA3-256
 ................
 
 This is SHA3 with 256-bit output size, and possibly the most useful of
@@ -694,7 +672,7 @@ the SHA3 hash functions.
 
      This function also resets the context.
 
-6.1.1.7 SHA3-384
+7.1.1.7 SHA3-384
 ................
 
 This is SHA3 with 384-bit output size.
@@ -725,7 +703,7 @@ This is SHA3 with 384-bit output size.
 
      This function also resets the context.
 
-6.1.1.8 SHA3-512
+7.1.1.8 SHA3-512
 ................
 
 This is SHA3 with 512-bit output size.
@@ -756,10 +734,148 @@ This is SHA3 with 512-bit output size.
 
      This function also resets the context.
 
-
-File: nettle.info,  Node: Legacy hash functions,  Next: nettle_hash abstraction,  Prev: Recommended hash functions,  Up: Hash functions
+7.1.1.9 SHAKE-256
+.................
 
-6.1.2 Legacy hash functions
+In addition to those SHA-3 hash functions, Nettle also provides a SHA-3
+extendable-output function (XOF), SHAKE-256.  Unlike SHA-3 hash
+functions, SHAKE can produce an output digest of any desired length.
+
+   To use SHAKE256, the context struct, init and update functions are
+the same as for SHA3-256.  To get a SHAKE256 digest, the following
+function is used instead of ‘sha3_256_digest’.  For an output size of
+‘SHA3_256_DIGEST_SIZE’, security is equivalent to SHA3-256 (but the
+digest is different).  Increasing output size further does not increase
+security in terms of collision or preimage resistance.  It can be seen
+as a built in pseudorandomness generator.
+
+ -- Function: void sha3_256_shake (struct shake256_ctx *CTX, size_t
+          LENGTH, uint8_t *DIGEST)
+     Performs final processing and produces a SHAKE256 digest, writing
+     it to DIGEST.  LENGTH can be of arbitrary size.
+
+     This function also resets the context.
+
+
+File: nettle.info,  Node: Miscellaneous hash functions,  Next: Legacy hash functions,  Prev: Recommended hash functions,  Up: Hash functions
+
+7.1.2 Miscellaneous hash functions
+----------------------------------
+
+7.1.2.1 STREEBOG512
+...................
+
+STREEBOG512 is a member of the Streebog (GOST R 34.11-2012) family.  It
+outputs hash values of 512 bits, or 64 octets.  Nettle defines
+STREEBOG512 in ‘<nettle/streebog.h>’.
+
+ -- Context struct: struct streebog512_ctx
+
+ -- Constant: STREEBOG512_DIGEST_SIZE
+     The size of a STREEBOG512 digest, i.e.  64.
+
+ -- Constant: STREEBOG512_BLOCK_SIZE
+     The internal block size of STREEBOG512.  Useful for some special
+     constructions, in particular HMAC-STREEBOG512.
+
+ -- Function: void streebog512_init (struct streebog512_ctx *CTX)
+     Initialize the STREEBOG512 state.
+
+ -- Function: void streebog512_update (struct streebog512_ctx *CTX,
+          size_t LENGTH, const uint8_t *DATA)
+     Hash some more data.
+
+ -- Function: void streebog512_digest (struct streebog512_ctx *CTX,
+          size_t LENGTH, uint8_t *DIGEST)
+     Performs final processing and extracts the message digest, writing
+     it to DIGEST.  LENGTH may be smaller than
+     ‘STREEBOG512_DIGEST_SIZE’, in which case only the first LENGTH
+     octets of the digest are written.
+
+     This function also resets the context in the same way as
+     ‘streebog512_init’.
+
+7.1.2.2 STREEBOG256
+...................
+
+STREEBOG256 is a variant of STREEBOG512, with a different initial state,
+and with the output truncated to 256 bits, or 32 octets.  Nettle defines
+STREEBOG256 in ‘<nettle/streebog.h>’.
+
+ -- Context struct: struct streebog256_ctx
+
+ -- Constant: STREEBOG256_DIGEST_SIZE
+     The size of a STREEBOG256 digest, i.e.  32.
+
+ -- Constant: STREEBOG256_BLOCK_SIZE
+     The internal block size of STREEBOG256.  Useful for some special
+     constructions, in particular HMAC-STREEBOG256.
+
+ -- Function: void streebog256_init (struct streebog256_ctx *CTX)
+     Initialize the STREEBOG256 state.
+
+ -- Function: void streebog256_update (struct streebog256_ctx *CTX,
+          size_t LENGTH, const uint8_t *DATA)
+     Hash some more data.
+
+ -- Function: void streebog256_digest (struct streebog256_ctx *CTX,
+          size_t LENGTH, uint8_t *DIGEST)
+     Performs final processing and extracts the message digest, writing
+     it to DIGEST.  LENGTH may be smaller than
+     ‘STREEBOG256_DIGEST_SIZE’, in which case only the first LENGTH
+     octets of the digest are written.
+
+     This function also resets the context in the same way as
+     ‘streebog256_init’.
+
+7.1.2.3 SM3
+...........
+
+SM3 is a cryptographic hash function standard adopted by the government
+of the People’s Republic of China, which was issued by the Cryptography
+Standardization Technical Committee of China on December 17, 2010.  The
+corresponding standard is GM/T 0004-2012 "SM3 Cryptographic Hash
+Algorithm".
+
+   SM3 algorithm is a hash algorithm in ShangMi cryptosystems.  SM3 is
+mainly used for digital signature and verification, message
+authentication code generation and verification, random number
+generation, and the RFC 8998 specification defines the usage of ShangMi
+algorithm suite in TLS 1.3, etc.  According to the State Cryptography
+Administration of China, its security and efficiency are equivalent to
+SHA-256.
+
+   Nettle defines SM3 in ‘<nettle/sm3.h>’.
+
+ -- Context struct: struct sm3_ctx
+
+ -- Constant: SM3_DIGEST_SIZE
+     The size of a SM3 digest, i.e.  32.
+
+ -- Constant: SM3_BLOCK_SIZE
+     The internal block size of SM3.  Useful for some special
+     constructions, in particular HMAC-SM3.
+
+ -- Function: void sm3_init (struct sm3_ctx *CTX)
+     Initialize the SM3 state.
+
+ -- Function: void sm3_update (struct sm3_ctx *CTX, size_t LENGTH, const
+          uint8_t *DATA)
+     Hash some more data.
+
+ -- Function: void sm3_digest (struct sm3_ctx *CTX, size_t LENGTH,
+          uint8_t *DIGEST)
+     Performs final processing and extracts the message digest, writing
+     it to DIGEST.  LENGTH may be smaller than ‘SM3_DIGEST_SIZE’, in
+     which case only the first LENGTH octets of the digest are written.
+
+     This function also resets the context in the same way as
+     ‘sm3_init’.
+
+
+File: nettle.info,  Node: Legacy hash functions,  Next: nettle_hash abstraction,  Prev: Miscellaneous hash functions,  Up: Hash functions
+
+7.1.3 Legacy hash functions
 ---------------------------
 
 The hash functions in this section all have some known weaknesses, and
@@ -772,7 +888,7 @@ not in itself make the application insecure; if a known weakness is
 relevant depends on how the hash function is used, and on the threat
 model.
 
-6.1.2.1 MD5
+7.1.3.1 MD5
 ...........
 
 MD5 is a message digest function constructed by Ronald Rivest, and
@@ -811,7 +927,7 @@ state, so you can start over calling ‘md5_update’ to hash new data.
 
    To start over, you can call ‘md5_init’ at any time.
 
-6.1.2.2 MD2
+7.1.3.2 MD2
 ...........
 
 MD2 is another hash function of Ronald Rivest’s, described in ‘RFC
@@ -842,7 +958,7 @@ defines MD2 in ‘<nettle/md2.h>’.
      This function also resets the context in the same way as
      ‘md2_init’.
 
-6.1.2.3 MD4
+7.1.3.3 MD4
 ...........
 
 MD4 is a predecessor of MD5, described in ‘RFC 1320’.  Like MD5, it is
@@ -875,7 +991,7 @@ existing applications and protocols.
      This function also resets the context in the same way as
      ‘md4_init’.
 
-6.1.2.4 RIPEMD160
+7.1.3.4 RIPEMD160
 .................
 
 RIPEMD160 is a hash function designed by Hans Dobbertin, Antoon
@@ -909,7 +1025,7 @@ RIPEMD160 in ‘nettle/ripemd160.h’.
      This function also resets the context in the same way as
      ‘ripemd160_init’.
 
-6.1.2.5 SHA1
+7.1.3.5 SHA1
 ............
 
 SHA1 is a hash function specified by “NIST” (The U.S. National Institute
@@ -942,13 +1058,18 @@ for Standards and Technology).  It outputs hash values of 160 bits, or
      This function also resets the context in the same way as
      ‘sha1_init’.
 
-6.1.2.6 GOSTHASH94
-..................
+7.1.3.6 GOSTHASH94 and GOSTHASH94CP
+...................................
 
 The GOST94 or GOST R 34.11-94 hash algorithm is a Soviet-era algorithm
 used in Russian government standards (see ‘RFC 4357’).  It outputs
-message digests of 256 bits, or 32 octets.  Nettle defines GOSTHASH94 in
-‘<nettle/gosthash94.h>’.
+message digests of 256 bits, or 32 octets.  The standard itself does not
+fix the S-box used by the hash algorith, so there are two popular
+variants (the testing S-box from the standard itself and the S-box
+defined by CryptoPro company, see RFC 4357).  Nettle provides support
+for the former S-box in the form of GOSTHASH94 hash algorithm and for
+the latter in the form of GOSTHASH94CP hash algorithm.  Nettle defines
+GOSTHASH94 and GOSTHASH94CP in ‘<nettle/gosthash94.h>’.
 
  -- Context struct: struct gosthash94_ctx
 
@@ -975,10 +1096,35 @@ message digests of 256 bits, or 32 octets.  Nettle defines GOSTHASH94 in
      This function also resets the context in the same way as
      ‘gosthash94_init’.
 
+ -- Context struct: struct gosthash94cp_ctx
+
+ -- Constant: GOSTHASH94CP_DIGEST_SIZE
+     The size of a GOSTHASH94CP digest, i.e.  32.
+
+ -- Constant: GOSTHASH94CP_BLOCK_SIZE
+     The internal block size of GOSTHASH94CP, i.e., 32.
+
+ -- Function: void gosthash94cp_init (struct gosthash94cp_ctx *CTX)
+     Initialize the GOSTHASH94CP state.
+
+ -- Function: void gosthash94cp_update (struct gosthash94cp_ctx *CTX,
+          size_t LENGTH, const uint8_t *DATA)
+     Hash some more data.
+
+ -- Function: void gosthash94cp_digest (struct gosthash94cp_ctx *CTX,
+          size_t LENGTH, uint8_t *DIGEST)
+     Performs final processing and extracts the message digest, writing
+     it to DIGEST.  LENGTH may be smaller than
+     ‘GOSTHASH94CP_DIGEST_SIZE’, in which case only the first LENGTH
+     octets of the digest are written.
+
+     This function also resets the context in the same way as
+     ‘gosthash94cp_init’.
+
 
 File: nettle.info,  Node: nettle_hash abstraction,  Prev: Legacy hash functions,  Up: Hash functions
 
-6.1.3 The ‘struct nettle_hash’ abstraction
+7.1.4 The ‘struct nettle_hash’ abstraction
 ------------------------------------------
 
 Nettle includes a struct including information about the supported hash
@@ -1004,11 +1150,13 @@ Nettle’s implementation of HMAC (*note Keyed hash functions::).
  -- Constant Struct: struct nettle_hash nettle_sha512
  -- Constant Struct: struct nettle_hash nettle_sha3_256
  -- Constant Struct: struct nettle_hash nettle_gosthash94
+ -- Constant Struct: struct nettle_hash nettle_gosthash94cp
+ -- Constant Struct: struct nettle_hash nettle_sm3
      These are all the hash functions that Nettle implements.
 
    Nettle also exports a list of all these hashes.
 
- -- Function: const struct nettle_hash **nettle_get_hashes(void)
+ -- Function: const struct nettle_hash ** nettle_get_hashes (void)
      Returns a NULL-terminated list of pointers to supported hash
      functions.  This list can be used to dynamically enumerate or
      search the supported algorithms.
@@ -1024,7 +1172,7 @@ Nettle’s implementation of HMAC (*note Keyed hash functions::).
 
 File: nettle.info,  Node: Cipher functions,  Next: Cipher modes,  Prev: Hash functions,  Up: Reference
 
-6.2 Cipher functions
+7.2 Cipher functions
 ====================
 
 A “cipher” is a function that takes a message or “plaintext” and a
@@ -1094,7 +1242,26 @@ context struct for only one direction, even if some of the ciphers use a
 single key setup function that can be used for both encryption and
 decryption.
 
-6.2.1 AES
+* Menu:
+
+* AES::
+* Arcfour::
+* Arctwo::
+* Blowfish::
+* Camellia::
+* CAST128::
+* ChaCha::
+* DES::
+* DES3::
+* Salsa20::
+* Serpent::
+* Twofish::
+* nettle_cipher abstraction::
+
+
+File: nettle.info,  Node: AES,  Next: Arcfour,  Up: Cipher functions
+
+7.2.1 AES
 ---------
 
 AES is a block cipher, specified by NIST as a replacement for the older
@@ -1187,7 +1354,10 @@ interface kept for backwards compatibility).
           uint8_t *DST, const uint8_t *SRC)
      Analogous to the encryption functions above.
 
-6.2.2 ARCFOUR
+
+File: nettle.info,  Node: Arcfour,  Next: Arctwo,  Prev: AES,  Up: Cipher functions
+
+7.2.2 Arcfour
 -------------
 
 ARCFOUR is a stream cipher, also known under the trade marked name RC4,
@@ -1243,7 +1413,10 @@ is recommended to discard the first 512 bytes of the key stream.
      encrypt them one after another.  The result is the same as if you
      had called ‘arcfour_crypt’ only once with all the data.
 
-6.2.3 ARCTWO
+
+File: nettle.info,  Node: Arctwo,  Next: Blowfish,  Prev: Arcfour,  Up: Cipher functions
+
+7.2.3 Arctwo
 ------------
 
 ARCTWO (also known as the trade marked name RC2) is a block cipher
@@ -1304,7 +1477,10 @@ standards.
           LENGTH, uint8_t *DST, const uint8_t *SRC)
      Analogous to ‘arctwo_encrypt’
 
-6.2.4 BLOWFISH
+
+File: nettle.info,  Node: Blowfish,  Next: Camellia,  Prev: Arctwo,  Up: Cipher functions
+
+7.2.4 Blowfish
 --------------
 
 BLOWFISH is a block cipher designed by Bruce Schneier.  It uses a block
@@ -1346,7 +1522,75 @@ has some weak keys.  Nettle defines BLOWFISH in ‘<nettle/blowfish.h>’.
           LENGTH, uint8_t *DST, const uint8_t *SRC)
      Analogous to ‘blowfish_encrypt’
 
-6.2.5 Camellia
+ -- Function: int blowfish_bcrypt_hash (char *DST, size_t LENKEY, const
+          char *KEY, size_t LENSCHEME, const char *SCHEME, int
+          LOG2ROUNDS, const uint8_t *SALT)
+     Compute the bcrypt password hash.  The function will return ‘0’ if
+     the hash cannot be computed due to invalid input.  The function
+     will return ‘1’ and store the computed hash in the array pointed to
+     by DST.  The hash is computed based on the chosen SCHEME, number of
+     rounds LOG2ROUNDS and specified SALT.
+
+     DST must point to a character array of at least
+     ‘BLOWFISH_BCRYPT_HASH_SIZE’ bytes.
+
+     KEY contains the plaintext password string of size LENKEY.
+
+     SCHEME is of size LENSCHEME and contains either just the chosen
+     scheme (valid schemes are: ‘2a’, ‘2b’, ‘2x’ or ‘2y’), or (the
+     prefix of) an existing hashed password (typically ‘$2b$10$...’).
+
+     LOG2ROUNDS contains the log2 of the number of encryption rounds
+     that must be used to compute the hash.  If it is ‘-1’ the value
+     will be extracted from SCHEME.
+
+     SALT should point to an array of ‘BLOWFISH_BCRYPT_BINSALT_SIZE’
+     random bytes to be used to perturb the hash computation.  If it is
+     ‘NULL’ the salt will be extracted from SCHEME.
+
+     Sample code to generate a bcrypt hash:
+          char password[] = "ExamplePassword";
+          char scheme[] = "2b";
+          uint8_t salt[BLOWFISH_BCRYPT_BINSALT_SIZE];
+          ...
+          /* Make sure that salt is filled with random bytes */
+          ...
+          char hash[BLOWFISH_BCRYPT_HASH_SIZE];
+          int result = blowfish_bcrypt(hash,
+                                       sizeof(password) - 1, password,
+                                       sizeof(scheme) - 1, scheme, 10, salt);
+          if (result)
+            printf("%s\n", hash);
+
+ -- Function: int blowfish_bcrypt_verify (size_t LENKEY, const char
+          *KEY, size_t LENHASHED, const char *HASHED)
+     Verifies the bcrypt password hash against the supplied plaintext
+     password.  The function will return ‘0’ if the password does not
+     match.  The function will return ‘1’ if the password matches.
+
+     KEY contains the plaintext password string of size LENKEY.
+
+     HASHED contains the hashed string of size LENHASHED to compare
+     with.
+
+     Sample code to verify a bcrypt hash:
+          char password[] = "ExamplePassword";
+          char hash[] =
+            "$2y$"  /* Hash algorithm version */
+            "10"   /* 2^10 hash rounds (strength) */
+            "$"   /* separator */
+            "1b2lPgo4XumibnJGN3r3sO" /* base64 encoded 16-byte salt */
+            "u7wE7xNfYDKlAxZffJDCJdVfFTAyevu"; /* Hashedpart */
+          if (blowfish_bcrypt_verify(sizeof(password) - 1, password,
+                                     sizeof(hash) - 1, hash))
+            printf("Password is correct.");
+          else
+            printf("Password is incorrect.");
+
+
+File: nettle.info,  Node: Camellia,  Next: CAST128,  Prev: Blowfish,  Up: Cipher functions
+
+7.2.5 Camellia
 --------------
 
 Camellia is a block cipher developed by Mitsubishi and Nippon Telegraph
@@ -1358,8 +1602,8 @@ patented.  The implementation in Nettle is derived from the
 implementation released by NTT under the GNU LGPL (v2.1 or later), and
 relies on the implicit patent license of the LGPL. There is also a
 statement of royalty-free licensing for Camellia at
-<http://www.ntt.co.jp/news/news01e/0104/010417.html>, but this statement
-has some limitations which seem problematic for free software.
+<https://www.ntt.co.jp/news/news01e/0104/010417.html>, but this
+statement has some limitations which seem problematic for free software.
 
    Camellia uses a the same block size and key sizes as AES: The block
 size is 128 bits (16 octets), and the supported key sizes are 128, 192,
@@ -1436,29 +1680,37 @@ compatibility).
      more than one block, the data is processed in ECB mode.  ‘src’ and
      ‘dst’ may be equal, but they must not overlap in any other way.
 
-6.2.6 CAST128
+
+File: nettle.info,  Node: CAST128,  Next: ChaCha,  Prev: Camellia,  Up: Cipher functions
+
+7.2.6 CAST128
 -------------
 
 CAST-128 is a block cipher, specified in ‘RFC 2144’.  It uses a 64 bit
-(8 octets) block size, and a variable key size of up to 128 bits.
-Nettle defines cast128 in ‘<nettle/cast128.h>’.
+(8 octets) block size, and a key size of 128 bits.  It is possible, but
+discouraged, to use the same algorithm with shorter keys.  Nettle refers
+to the variant with variable key size as CAST-5.  Keys for CAST-5 are
+zero padded to 128 bits, and with very short keys, less than 80 bits,
+encryption also uses fewer rounds than CAST128.  Nettle defines cast128
+in ‘<nettle/cast128.h>’.
 
  -- Context struct: struct cast128_ctx
 
  -- Constant: CAST128_BLOCK_SIZE
      The CAST128 block-size, 8.
 
- -- Constant: CAST128_MIN_KEY_SIZE
-     Minimum CAST128 key size, 5.
-
- -- Constant: CAST128_MAX_KEY_SIZE
-     Maximum CAST128 key size, 16.
-
  -- Constant: CAST128_KEY_SIZE
-     Default CAST128 key size, 16.
+     The CAST128 key size, 16.
 
- -- Function: void cast128_set_key (struct cast128_ctx *CTX, size_t
-          LENGTH, const uint8_t *KEY)
+ -- Constant: CAST5_MIN_KEY_SIZE
+     Minimum CAST5 key size, 5.
+
+ -- Constant: CAST5_MAX_KEY_SIZE
+     Maximum CAST5 key size, 16.  With 16 octets key (128 bits), CAST-5
+     is the same as CAST-128.
+
+ -- Function: void cast128_set_key (struct cast128_ctx *CTX, const
+          uint8_t *KEY)
      Initialize the cipher.  The same function is used for both
      encryption and decryption.
 
@@ -1473,12 +1725,21 @@ Nettle defines cast128 in ‘<nettle/cast128.h>’.
           LENGTH, uint8_t *DST, const uint8_t *SRC)
      Analogous to ‘cast128_encrypt’
 
-6.2.7 ChaCha
+ -- Function: void cast5_set_key (struct cast128_ctx *CTX, size_t
+          LENGTH, const uint8_t *KEY)
+     Initialize the cipher.  This variant of the key setup takes the key
+     size as argument.  The same function is used for both encryption
+     and decryption.
+
+
+File: nettle.info,  Node: ChaCha,  Next: DES,  Prev: CAST128,  Up: Cipher functions
+
+7.2.7 ChaCha
 ------------
 
-ChaCha is a variant of the stream cipher Salsa20, also designed by D. J.
-Bernstein.  For more information on Salsa20, see below.  Nettle defines
-ChaCha in ‘<nettle/chacha.h>’.
+ChaCha is a variant of the stream cipher Salsa20 (*note Salsa20::),
+below, also designed by D. J. Bernstein.  Nettle defines ChaCha in
+‘<nettle/chacha.h>’.
 
  -- Context struct: struct chacha_ctx
 
@@ -1490,6 +1751,9 @@ ChaCha in ‘<nettle/chacha.h>’.
 
  -- Constant: CHACHA_NONCE_SIZE
      Size of the nonce, 8.
+
+ -- Constant: CHACHA_COUNTER_SIZE
+     Size of the counter, 8.
 
  -- Function: void chacha_set_key (struct chacha_ctx *CTX, const uint8_t
           *KEY)
@@ -1503,6 +1767,14 @@ ChaCha in ‘<nettle/chacha.h>’.
      octets.  This function also initializes the block counter, setting
      it to zero.
 
+ -- Function: void chacha_set_counter (struct chacha_ctx *CTX, const
+          uint8_t *COUNTER)
+     Sets the block counter.  It is always of size
+     ‘CHACHA_COUNTER_SIZE’, 8 octets.  This is rarely needed since
+     ‘chacha_set_nonce’ initializes the block counter to zero.  When it
+     is still necessary, this function must be called after
+     ‘chacha_set_nonce’.
+
  -- Function: void chacha_crypt (struct chacha_ctx *CTX, size_t LENGTH,
           uint8_t *DST, const uint8_t *SRC)
      Encrypts or decrypts the data of a message, using ChaCha.  When a
@@ -1510,7 +1782,41 @@ ChaCha in ‘<nettle/chacha.h>’.
      all but the last call _must_ use a length that is a multiple of
      ‘CHACHA_BLOCK_SIZE’.
 
-6.2.8 DES
+7.2.7.1 32-bit counter variant
+..............................
+
+While the original paper uses 64-bit counter value, the variant defined
+in ‘RFC 8439’ uses 32-bit counter value.  This variant is particularly
+useful for *note ChaCha-Poly1305:: AEAD construction, which supports
+12-octet nonces.
+
+ -- Constant: CHACHA_NONCE96_SIZE
+     Size of the nonce, 12.
+
+ -- Constant: CHACHA_COUNTER32_SIZE
+     Size of the counter, 4.
+
+ -- Function: void chacha_set_nonce96 (struct chacha_ctx *CTX, const
+          uint8_t *NONCE)
+     Sets the nonce.  This is similar to the above ‘chacha_set_nonce’,
+     but the input is always of size ‘CHACHA_NONCE96_SIZE’, 12 octets.
+
+ -- Function: void chacha_set_counter32 (struct chacha_ctx *CTX, const
+          uint8_t *COUNTER)
+     Sets the block counter.  This is similar to the above
+     ‘chacha_set_counter’, but the input is always of size
+     ‘CHACHA_COUNTER32_SIZE’, 4 octets.
+
+ -- Function: void chacha_crypt32 (struct chacha_ctx *CTX, size_t
+          LENGTH, uint8_t *DST, const uint8_t *SRC)
+     Encrypts or decrypts the data of a message, using ChaCha.  This is
+     similar to the above ‘chacha_crypt’, but it assumes the internal
+     counter value is 32-bit long and the nonce is 96-bit long.
+
+
+File: nettle.info,  Node: DES,  Next: DES3,  Prev: ChaCha,  Up: Cipher functions
+
+7.2.8 DES
 ---------
 
 DES is the old Data Encryption Standard, specified by NIST. It uses a
@@ -1565,7 +1871,10 @@ DES at all one should be using “triple DES”, see DES3 below.
      agreement protocol, and want to use it as a DES key.  DST and SRC
      may be equal.
 
-6.2.9 DES3
+
+File: nettle.info,  Node: DES3,  Next: Salsa20,  Prev: DES,  Up: Cipher functions
+
+7.2.9 DES3
 ----------
 
 The inadequate key size of DES has already been mentioned.  One way to
@@ -1631,7 +1940,10 @@ the parity bits before calling ‘des3_set_key’.
           uint8_t *DST, const uint8_t *SRC)
      Analogous to ‘des_encrypt’
 
-6.2.10 Salsa20
+
+File: nettle.info,  Node: Salsa20,  Next: Serpent,  Prev: DES3,  Up: Cipher functions
+
+7.2.10 Salsa20
 --------------
 
 Salsa20 is a fairly recent stream cipher designed by D. J. Bernstein.
@@ -1639,8 +1951,8 @@ It is built on the observation that a cryptographic hash function can be
 used for encryption: Form the hash input from the secret key and a
 counter, xor the hash output and the first block of the plaintext, then
 increment the counter to process the next block (similar to CTR mode,
-see *note CTR::).  Bernstein defined an encryption algorithm, Snuffle,
-in this way to ridicule United States export restrictions which treated
+*note CTR::).  Bernstein defined an encryption algorithm, Snuffle, in
+this way to ridicule United States export restrictions which treated
 hash functions as nice and harmless, but ciphers as dangerous munitions.
 
    Salsa20 uses the same idea, but with a new specialized hash function
@@ -1707,7 +2019,7 @@ Salsa20 in ‘<nettle/salsa20.h>’.
    The full salsa20 cipher uses 20 rounds of mixing.  Variants of
 Salsa20 with fewer rounds are possible, and the 12-round variant is
 specified by eSTREAM, see
-<http://www.ecrypt.eu.org/stream/finallist.html>.  Nettle calls this
+<https://www.ecrypt.eu.org/stream/finallist.html>.  Nettle calls this
 variant ‘salsa20r12’.  It uses the same context struct and key setup as
 the full salsa20 cipher, but a separate function for encryption and
 decryption.
@@ -1717,7 +2029,10 @@ decryption.
      Encrypts or decrypts the data of a message, using salsa20 reduced
      to 12 rounds.
 
-6.2.11 SERPENT
+
+File: nettle.info,  Node: Serpent,  Next: Twofish,  Prev: Salsa20,  Up: Cipher functions
+
+7.2.11 Serpent
 --------------
 
 SERPENT is one of the AES finalists, designed by Ross Anderson, Eli
@@ -1756,7 +2071,10 @@ larger ones.  Nettle defines SERPENT in ‘<nettle/serpent.h>’.
           LENGTH, uint8_t *DST, const uint8_t *SRC)
      Analogous to ‘serpent_encrypt’
 
-6.2.12 TWOFISH
+
+File: nettle.info,  Node: Twofish,  Next: nettle_cipher abstraction,  Prev: Serpent,  Up: Cipher functions
+
+7.2.12 Twofish
 --------------
 
 Another AES finalist, this one designed by Bruce Schneier and others.
@@ -1792,7 +2110,10 @@ Nettle defines it in ‘<nettle/twofish.h>’.
           LENGTH, uint8_t *DST, const uint8_t *SRC)
      Analogous to ‘twofish_encrypt’
 
-6.2.13 The ‘struct nettle_cipher’ abstraction
+
+File: nettle.info,  Node: nettle_cipher abstraction,  Prev: Twofish,  Up: Cipher functions
+
+7.2.13 The ‘struct nettle_cipher’ abstraction
 ---------------------------------------------
 
 Nettle includes a struct including information about some of the more
@@ -1837,7 +2158,7 @@ in ‘<nettle/nettle-meta.h>’.
    Nettle also exports a list of all these ciphers without weak keys or
 other oddities.
 
- -- Function: const struct nettle_cipher **nettle_get_ciphers(void)
+ -- Function: const struct nettle_cipher ** nettle_get_ciphers (void)
      Returns a NULL-terminated list of pointers to supported block
      ciphers.  This list can be used to dynamically enumerate or search
      the supported algorithms.
@@ -1849,7 +2170,7 @@ other oddities.
 
 File: nettle.info,  Node: Cipher modes,  Next: Authenticated encryption,  Prev: Cipher functions,  Up: Reference
 
-6.3 Cipher modes
+7.3 Cipher modes
 ================
 
 Cipher modes of operation specifies the procedure to use when encrypting
@@ -1859,26 +2180,29 @@ processing them independently with the block cipher (Electronic Code
 Book mode, ECB), leaks information.
 
    Besides ECB, Nettle provides several other modes of operation: Cipher
-Block Chaining (CBC), Counter mode (CTR), Cipher Feedback (CFB) and a
-couple of AEAD modes (*note Authenticated encryption::).  CBC is widely
-used, but there are a few subtle issues of information leakage, see,
-e.g., SSH CBC vulnerability (http://www.kb.cert.org/vuls/id/958563).
-Today, CTR is usually preferred over CBC.
+Block Chaining (CBC), Counter mode (CTR), Cipher Feedback (CFB and
+CFB8), XEX-based tweaked-codebook mode with ciphertext stealing (XTS)
+and a couple of AEAD modes (*note Authenticated encryption::).  CBC is
+widely used, but there are a few subtle issues of information leakage,
+see, e.g., SSH CBC vulnerability
+(https://www.kb.cert.org/vuls/id/958563).  Today, CTR is usually
+preferred over CBC.
 
-   Modes like CBC, CTR and CFB provide _no_ message authentication, and
-should always be used together with a MAC (*note Keyed hash functions::)
-or signature to authenticate the message.
+   Modes like CBC, CTR, CFB and CFB8 provide _no_ message
+authentication, and should always be used together with a MAC (*note
+Keyed hash functions::) or signature to authenticate the message.
 
 * Menu:
 
-* CBC::                         
-* CTR::                         
-* CFB::
+* CBC::
+* CTR::
+* CFB and CFB8::
+* XTS::
 
 
-File: nettle.info,  Node: CBC,  Next: CTR,  Prev: Cipher modes,  Up: Cipher modes
+File: nettle.info,  Node: CBC,  Next: CTR,  Up: Cipher modes
 
-6.3.1 Cipher Block Chaining
+7.3.1 Cipher Block Chaining
 ---------------------------
 
 When using CBC mode, plaintext blocks are not encrypted independently of
@@ -1902,9 +2226,10 @@ and ‘IV’ is the initialization vector, then ‘n’ plaintext blocks
 
      C_n = E_k(C_(n-1) XOR M_n)
 
-   Nettle’s includes two functions for applying a block cipher in Cipher
-Block Chaining (CBC) mode, one for encryption and one for decryption.
-These functions uses ‘void *’ to pass cipher contexts around.
+   Nettle provides two main functions for applying a block cipher in
+Cipher Block Chaining (CBC) mode, one for encryption and one for
+decryption.  These functions uses ‘const void *’ to pass cipher contexts
+around.  The CBC interface is defined in ‘<nettle/cbc.h>’.
 
  -- Function: void cbc_encrypt (const void *CTX, nettle_cipher_func *F,
           size_t BLOCK_SIZE, uint8_t *IV, size_t LENGTH, uint8_t *DST,
@@ -1918,13 +2243,16 @@ These functions uses ‘void *’ to pass cipher contexts around.
      returning, so that a large message can be processed by a sequence
      of calls to ‘cbc_encrypt’.  The function F is of type
 
-     ‘void f (void *CTX, size_t LENGTH, uint8_t DST, const uint8_t
+     ‘void F (const void *CTX, size_t LENGTH, uint8_t DST, const uint8_t
      *SRC)’,
 
      and the ‘cbc_encrypt’ and ‘cbc_decrypt’ functions pass their
      argument CTX on to F.
 
-   There are also some macros to help use these functions correctly.
+7.3.1.1 Utility macros
+......................
+
+There are also some macros to help use these functions correctly.
 
  -- Macro: CBC_CTX (CONTEXT_TYPE, BLOCK_SIZE)
      Expands to
@@ -1958,10 +2286,37 @@ These functions uses ‘void *’ to pass cipher contexts around.
 if the types of F and CTX don’t match, e.g.  if you try to use an
 ‘struct aes_ctx’ context with the ‘des_encrypt’ function.
 
-
-File: nettle.info,  Node: CTR,  Next: CFB,  Prev: CBC,  Up: Cipher modes
+7.3.1.2 Cipher-specific functions
+.................................
 
-6.3.2 Counter mode
+Encryption in CBC mode (but not decryption!)  is inherently serial.  It
+can pass only one block at a time to the block cipher’s encrypt
+function.  Optimizations to process several blocks in parallel can’t be
+applied, and on platforms where the underlying cipher is fast,
+per-function-call overhead, e.g., loading subkeys from memory into
+registers, can be significant.  Depending on platform and cipher used,
+‘cbc_encrypt’ can be considerably slower than both ‘cbc_decrypt’ and CTR
+mode.  The second reason for poor performance can be addressed by having
+a combined CBC and encrypt function, for ciphers where the overhead is
+significant.
+
+   Nettle currently includes such special functions only for AES.
+
+ -- Function: void cbc_aes128_encrypt (const struct aes128_ctx *CTX,
+          uint8_t *IV, size_t LENGTH, uint8_t *DST, const uint8_t *SRC)
+ -- Function: void cbc_aes192_encrypt (const struct aes192_ctx *CTX,
+          uint8_t *IV, size_t LENGTH, uint8_t *DST, const uint8_t *SRC)
+ -- Function: void cbc_aes256_encrypt (const struct aes256_ctx *CTX,
+          uint8_t *IV, size_t LENGTH, uint8_t *DST, const uint8_t *SRC)
+     Calling ‘cbc_aes128_encrypt(ctx, iv, length, dst, src)’ does the
+     same thing as calling ‘cbc_encrypt(ctx, aes128_encrypt,
+     AES_BLOCK_SIZE, iv, length, dst, src)’, but is more efficient on
+     certain platforms.
+
+
+File: nettle.info,  Node: CTR,  Next: CFB and CFB8,  Prev: CBC,  Up: Cipher modes
+
+7.3.2 Counter mode
 ------------------
 
 Counter mode (CTR) uses the block cipher as a keyed pseudo-random
@@ -2026,18 +2381,19 @@ integer, in network byte order.  For the last block, ‘E_k(IC + n - 1)
      the operation.
 
 
-File: nettle.info,  Node: CFB,  Prev: CTR,  Up: Cipher modes
+File: nettle.info,  Node: CFB and CFB8,  Next: XTS,  Prev: CTR,  Up: Cipher modes
 
-6.3.3 Cipher Feedback mode
+7.3.3 Cipher Feedback mode
 --------------------------
 
-Cipher Feedback mode (CFB) being a close relative to both CBC mode and
-CTR mode borrows some characteristics from stream ciphers.
+Cipher Feedback mode (CFB) and Cipher Feedback 8-bit mode (CFB8) being
+close relatives to both CBC mode and CTR mode borrow some
+characteristics from stream ciphers.
 
-   The message is divided into ‘n’ blocks ‘M_1’,... ‘M_n’, where ‘M_n’
-is of size ‘m’ which may be smaller than the block size.  Except for the
-last block, all the message blocks must be of size equal to the cipher’s
-block size.
+   For CFB the message is divided into ‘n’ blocks ‘M_1’,... ‘M_n’, where
+‘M_n’ is of size ‘m’ which may be smaller than the block size.  Except
+for the last block, all the message blocks must be of size equal to the
+cipher’s block size.
 
    If ‘E_k’ is the encryption function of a block cipher, ‘IV’ is the
 initialization vector, then the ‘n’ plaintext blocks are transformed
@@ -2051,9 +2407,30 @@ into ‘n’ ciphertext blocks ‘C_1’,... ‘C_n’ as follows:
      C_(n-1) = E_k(C_(n - 2)) XOR M_(n-1)
      C_n = E_k(C_(n - 1)) [1..m] XOR M_n
 
-   Nettle’s includes two functions for applying a block cipher in Cipher
-Feedback (CFB) mode, one for encryption and one for decryption.  These
-functions uses ‘void *’ to pass cipher contexts around.
+   Cipher Feedback 8-bit mode (CFB8) transforms block cipher into a
+stream cipher.  The message is encrypted byte after byte, not requiring
+any padding.
+
+   If ‘E_k’ is the encryption function of a block cipher, ‘b’ is ‘E_k’
+block size, ‘IV’ is the initialization vector, then the ‘n’ plaintext
+bytes are transformed into ‘n’ ciphertext bytes ‘C_1’,... ‘C_n’ as
+follows:
+
+     I_1 = IV
+     C_1 = E_k(I_1) [1..8] XOR M_1
+     I_2 = I_1 [9..b] << 8 | C_1
+     C_2 = E_k(I_2) [1..8] XOR M_2
+
+     ...
+
+     I_(n-1) = I_(n-2) [9..b] << 8 | C_(n-2)
+     C_(n-1) = E_k(I_(n-1)) [1..8] XOR M_(n-1)
+     I_n = I_(n-1) [9..b] << 8 | C_(n-1)
+     C_n = E_k(I_n) [1..8] XOR M_n
+
+   Nettle’s includes functions for applying a block cipher in Cipher
+Feedback (CFB) and Cipher Feedback 8-bit (CFB8) modes.  These functions
+uses ‘void *’ to pass cipher contexts around.
 
  -- Function: void cfb_encrypt (const void *CTX, nettle_cipher_func *F,
           size_t BLOCK_SIZE, uint8_t *IV, size_t LENGTH, uint8_t *DST,
@@ -2072,6 +2449,20 @@ functions uses ‘void *’ to pass cipher contexts around.
      When a message is encrypted using a sequence of calls to
      ‘cfb_encrypt’, all but the last call _must_ use a length that is a
      multiple of the block size.
+
+ -- Function: void cfb8_encrypt (const void *CTX, nettle_cipher_func *F,
+          size_t BLOCK_SIZE, uint8_t *IV, size_t LENGTH, uint8_t *DST,
+          const uint8_t *SRC)
+ -- Function: void cfb8_decrypt (const void *CTX, nettle_cipher_func *F,
+          size_t BLOCK_SIZE, uint8_t *IV, size_t LENGTH, uint8_t *DST,
+          const uint8_t *SRC)
+
+     Applies the encryption or decryption function F in CFB8 mode.  The
+     final IV block processed is copied into IV before returning, so
+     that a large message can be processed by a sequence of calls to
+     ‘cfb8_encrypt’.  Note that for CFB8 mode internally uses encryption
+     only function and hence F should always be the encryption function
+     for the underlying block cipher.
 
    Like for CBC, there are also a couple of helper macros.
 
@@ -2101,10 +2492,184 @@ functions uses ‘void *’ to pass cipher contexts around.
      The last three arguments define the source and destination area for
      the operation.
 
+ -- Macro: CFB8_CTX (CONTEXT_TYPE, BLOCK_SIZE)
+     Expands to
+          {
+             context_type ctx;
+             uint8_t iv[block_size];
+          }
+
+ -- Macro: CFB8_SET_IV (CTX, IV)
+     First argument is a pointer to a context struct as defined by
+     ‘CFB8_CTX’, and the second is a pointer to an initialization vector
+     that is copied into that context.
+
+ -- Macro: CFB8_ENCRYPT (CTX, F, LENGTH, DST, SRC)
+     A simpler way to invoke ‘cfb8_encrypt’.  The first argument is a
+     pointer to a context struct as defined by ‘CFB8_CTX’, and the
+     second argument is an encryption function following Nettle’s
+     conventions.  The last three arguments define the source and
+     destination area for the operation.
+
+ -- Macro: CFB8_DECRYPT (CTX, F, LENGTH, DST, SRC)
+     A simpler way to invoke ‘cfb8_decrypt’.  The first argument is a
+     pointer to a context struct as defined by ‘CFB8_CTX’, and the
+     second argument is an encryption function following Nettle’s
+     conventions.  The last three arguments define the source and
+     destination area for the operation.
+
+
+File: nettle.info,  Node: XTS,  Prev: CFB and CFB8,  Up: Cipher modes
+
+7.3.4 XEX-based tweaked-codebook mode with ciphertext stealing
+--------------------------------------------------------------
+
+XEX-based tweaked-codebook mode with ciphertext stealing (XTS) is a
+block mode like (CBC) but tweaked to be able to encrypt partial blocks
+via a technique called ciphertext stealing, where the last complete
+block of ciphertext is split and part returned as the last block and
+part used as plaintext for the second to last block.  This mode is
+principally used to encrypt data at rest where it is not possible to
+store additional metadata or blocks larger than the plain text.  The
+most common usage is for disk encryption.  Due to the fact that
+ciphertext expansion is not possible, data is not authenticated.  This
+mode should not be used where authentication is critical.
+
+   The message is divided into ‘n’ blocks ‘M_1’,... ‘M_n’, where ‘M_n’
+is of size ‘m’ which may be smaller than the block size.  XTS always
+uses a fixed blocksize of 128 bit (16 bytes) length.
+
+   Unlike other modes, the key is double the size of that for the used
+cipher mode (for example 256bit for AES-128 and 512bit for AES-256).
+
+   XTS encryption mode operates given:
+   • A multiplication by a primitive element alpha.  ‘MUL a^j’ here
+     represents the multiplication, where ‘j’ is the power of alpha, and
+     the input value is converted into a 16 bytes array ‘a_0[k], k =
+     0,1,..,15’.  The multiplication is calculated as ‘a_(j+1)[0] =
+     (2(a_j[0] mod 128)) XOR (135 * floor(a_j[15]/128)’ ‘a_(j+1)[k] =
+     (2(a_j[k] mod 128)) XOR (floor(a_j[k-1]/128), k = 1,2,..15’ Note
+     that this operation is practically a 1 bit left shift operation
+     with carry propagating from one byte to the next, and if the last
+     bit shift results in a carry the decimal value 135 is XORed into
+     the first byte.
+
+   • The encryption key is provided as the ‘Key = K1 | K2’, where ‘|’
+     denotes string concatenation.  ‘E_k1’ is the encryption function of
+     the block cipher using ‘K1’ as the key, and ‘E_k2’ is the same
+     encryption function using ‘K2’
+
+   • A 128 bit tweak value is provided as input and is denoted as ‘IV’
+
+   The ‘n’ plaintext blocks are transformed into ‘n’ ciphertext blocks
+‘C_1’,... ‘C_n’ as follows.
+
+   For a plaintext length that is a perfect multiple of the XTS block
+size:
+     T_1 = E_k2(IV)
+     C_1 = E_k1(P_1 XOR T_1) XOR T_1
+
+     ...
+
+     T_n = T_(n-1) MUL a
+     C_n = E_k1(P_n XOR T_n) XOR T_n
+
+   For any other plaintext lengths:
+     T_1 = E_k2(IV)
+     C_1 = E_k1(P_1 XOR T_1) XOR T_1
+
+     ...
+
+     T_(n-2) = T_(n-3) MUL a
+     C_(n-2) = E_k1(P_(n-2) XOR T_(n-2)) XOR T_(n-2)
+
+     T_(n-1) = T_(n-2) MUL a
+     CC_(n-1) = E_k1(P_(n-1) XOR T_(n-1)) XOR T_(n-1)
+
+     T_n = T_(n-1) MUL a
+     PP = [1..m]Pn | [m+1..128]CC_(n-1)
+     C_(n-1) = E_k1(PP XOR T_n) XOR T_n
+
+     C_n = [1..m]CC_(n-1)
+
+7.3.4.1 General (XTS) interface.
+................................
+
+The two general functions to encrypt and decrypt using the XTS block
+cipher mode are the following:
+
+ -- Function: void xts_encrypt_message (const void *ENC_CTX, const void
+          *TWK_CTX, nettle_cipher_func *ENCF, const uint8_t *TWEAK,
+          size_t LENGTH, uint8_t *DST, const uint8_t *SRC)
+ -- Function: void xts_decrypt_message (const void *DEC_CTX, const void
+          *TWK_CTX, nettle_cipher_func *DECF, nettle_cipher_func *ENCF,
+          const uint8_t *TWEAK, size_t LENGTH, uint8_t *DST, const
+          uint8_t *SRC)
+
+     Applies the encryption function ENCF or the decryption function
+     DECF in XTS mode.  At least one block (16 bytes) worth of data must
+     be available therefore specifying a length less than 16 bytes is
+     illegal.
+
+     The functions ENCF DECF are of type
+
+     ‘void f (const void *CTX, size_t LENGTH, uint8_t *DST, const
+     uint8_t *SRC)’,
+
+     and the ‘xts_encrypt_message’ and ‘xts_decrypt_message’ functions
+     pass their arguments ENC_CTX, TWK_CTX and DEC_CTX to the functions
+     ENCF, DECF as CTX.
+
+7.3.4.2 XTS-AES interface
+.........................
+
+The AES XTS functions provide an API for using the XTS mode with the AES
+block ciphers.  The parameters all have the same meaning as the general
+interface, except that the ENC_CTX, DEC_CTX, TWK_CTX, ENCF and DECF are
+replaced with an AES context structure called CTX, and a appropriate
+set-key function must be called before using any of the encryption or
+decryption functions in this interface.
+
+ -- Context struct: struct xts_aes128_key
+     Holds state corresponding to the AES-128 block cipher.
+
+ -- Context struct: struct xts_aes256_key
+     Holds state corresponding to the AES-256 block cipher.
+
+ -- Function: void xts_aes128_set_encrypt_key (struct xts_aes128_key
+          *CTX, const uint8_t *KEY)
+ -- Function: void xts_aes256_set_encrypt_key (struct xts_aes256_key
+          *CTX, const uint8_t *KEY)
+ -- Function: void xts_aes128_set_decrypt_key (struct xts_aes128_key
+          *CTX, const uint8_t *KEY)
+ -- Function: void xts_aes256_set_decrypt_key (struct xts_aes256_key
+          *CTX, const uint8_t *KEY)
+     Initializes the encryption or decryption key for the AES block
+     cipher.  The length of the key must be double the size of the key
+     for the corresponding cipher (256 bits for AES-128 and 512 bits for
+     AES-256).  One of these functions must be called before any of the
+     other functions.
+
+ -- Function: void xts_aes128_encrypt_message(struct xts_aes128_key
+          *CTX, uint8_t *TWEAK, size_t LENGTH, uint8_t *DST, const
+          uint8_t *SRC)
+ -- Function: void xts_aes256_encrypt_message(struct xts_aes256_key
+          *CTX, uint8_t *TWEAK, size_t LENGTH, uint8_t *DST, const
+          uint8_t *SRC)
+ -- Function: void xts_aes128_decrypt_message(struct xts_aes128_key
+          *CTX, uint8_t *TWEAK, size_t LENGTH, uint8_t *DST, const
+          uint8_t *SRC)
+ -- Function: void xts_aes256_decrypt_message(struct xts_aes256_key
+          *CTX, uint8_t *TWEAK, size_t LENGTH, uint8_t *DST, const
+          uint8_t *SRC)
+     These are identical to ‘xts_encrypt_message’ and
+     ‘xts_decrypt_message’, except that ENC_CTX, DEC_CTX, TWK_CTX, ENCF
+     and DECF are replaced by the CTX context structure.
+
 
 File: nettle.info,  Node: Authenticated encryption,  Next: Keyed hash functions,  Prev: Cipher modes,  Up: Reference
 
-6.4 Authenticated encryption with associated data
+7.4 Authenticated encryption with associated data
 =================================================
 
 Since there are some subtle design choices to be made when combining a
@@ -2159,7 +2724,7 @@ constructions don’t have this restriction.
    The supported AEAD constructions are Galois/Counter mode (GCM), EAX,
 ChaCha-Poly1305, and Counter with CBC-MAC (CCM).  There are some
 weaknesses in GCM authentication, see
-<http://csrc.nist.gov/groups/ST/toolkit/BCM/documents/comments/CWC-GCM/Ferguson2.pdf>.
+<https://csrc.nist.gov/groups/ST/toolkit/BCM/documents/comments/CWC-GCM/Ferguson2.pdf>.
 CCM and EAX use the same building blocks, but the EAX design is cleaner
 and avoids a couple of inconveniences of CCM.  Therefore, EAX seems like
 a good conservative choice.  The more recent ChaCha-Poly1305 may also be
@@ -2168,19 +2733,20 @@ performance is important.
 
 * Menu:
 
-* EAX::                         
-* GCM::                         
-* CCM::                         
+* EAX::
+* GCM::
+* CCM::
 * ChaCha-Poly1305::
+* SIV-CMAC::
 * nettle_aead abstraction::
 
 
-File: nettle.info,  Node: EAX,  Next: GCM,  Prev: Authenticated encryption,  Up: Authenticated encryption
+File: nettle.info,  Node: EAX,  Next: GCM,  Up: Authenticated encryption
 
-6.4.1 EAX
+7.4.1 EAX
 ---------
 
-The EAX mode is an AEAD mode whichcombines CTR mode encryption, *Note
+The EAX mode is an AEAD mode which combines CTR mode encryption, *Note
 CTR::, with a message authentication based on CBC, *Note CBC::.  The
 implementation in Nettle is restricted to ciphers with a block size of
 128 bits (16 octets).  EAX was defined as a reaction to the CCM mode,
@@ -2194,7 +2760,7 @@ nonce in case only a single message is encrypted for each key.
 some convenience macros, and specific functions for EAX using AES-128 as
 the underlying cipher.  These interfaces are defined in ‘<nettle/eax.h>’
 
-6.4.1.1 General EAX interface
+7.4.1.1 General EAX interface
 .............................
 
  -- Context struct: struct eax_key
@@ -2250,7 +2816,7 @@ the underlying cipher.  These interfaces are defined in ‘<nettle/eax.h>’
      is smaller than ‘EAX_DIGEST_SIZE’, only the first LENGTH octets of
      the digest are written.
 
-6.4.1.2 EAX helper macros
+7.4.1.2 EAX helper macros
 .........................
 
 The following macros are defined.
@@ -2283,9 +2849,9 @@ cipher.
      Process message data for encryption or decryption.
 
  -- Macro: EAX_DIGEST (CTX, ENCRYPT, LENGTH, DIGEST)
-     Extract te authentication tag for the message.
+     Extract the authentication tag for the message.
 
-6.4.1.3 EAX-AES128 interface
+7.4.1.3 EAX-AES128 interface
 ............................
 
 The following functions implement EAX using AES-128 as the underlying
@@ -2326,7 +2892,7 @@ cipher.
 
 File: nettle.info,  Node: GCM,  Next: CCM,  Prev: EAX,  Up: Authenticated encryption
 
-6.4.2 Galois counter mode
+7.4.2 Galois counter mode
 -------------------------
 
 Galois counter mode is an AEAD constructions combining counter mode with
@@ -2336,12 +2902,12 @@ implementations, where other popular MAC algorithms (*note Keyed hash
 functions::) become a bottleneck for high-speed hardware
 implementations.  It was proposed by David A. McGrew and John Viega in
 2005, and recommended by NIST in 2007, NIST Special Publication 800-38D
-(http://csrc.nist.gov/publications/nistpubs/800-38D/SP-800-38D.pdf).  It
-is constructed on top of a block cipher which must have a block size of
-128 bits.
+(https://csrc.nist.gov/publications/nistpubs/800-38D/SP-800-38D.pdf).
+It is constructed on top of a block cipher which must have a block size
+of 128 bits.
 
    The authentication in GCM has some known weaknesses, see
-<http://csrc.nist.gov/groups/ST/toolkit/BCM/documents/comments/CWC-GCM/Ferguson2.pdf>.
+<https://csrc.nist.gov/groups/ST/toolkit/BCM/documents/comments/CWC-GCM/Ferguson2.pdf>.
 In particular, don’t use GCM with short authentication tags.
 
    Nettle’s support for GCM consists of a low-level general interface,
@@ -2349,7 +2915,7 @@ some convenience macros, and specific functions for GCM using AES or
 Camellia as the underlying cipher.  These interfaces are defined in
 ‘<nettle/gcm.h>’
 
-6.4.2.1 General GCM interface
+7.4.2.1 General GCM interface
 .............................
 
  -- Context struct: struct gcm_key
@@ -2414,7 +2980,7 @@ that GCM decryption still uses the encryption function of the underlying
 block cipher).  To process a new message, using the same key, call
 ‘gcm_set_iv’ with a new iv.
 
-6.4.2.2 GCM helper macros
+7.4.2.2 GCM helper macros
 .........................
 
 The following macros are defined.
@@ -2455,7 +3021,7 @@ The following macros are defined.
      argument, ENCRYPT, is the encryption function of the underlying
      cipher.
 
-6.4.2.3 GCM-AES interface
+7.4.2.3 GCM-AES interface
 .........................
 
 The following functions implement the common case of GCM using AES as
@@ -2469,7 +3035,7 @@ compatibility with older versiosn of Nettle.
      Context structs, defined using ‘GCM_CTX’.
 
  -- Context struct: struct gcm_aes_ctx
-     Alternative context struct, usign the old AES interface.
+     Alternative context struct, using the old AES interface.
 
  -- Function: void gcm_aes128_set_key (struct gcm_aes128_ctx *CTX, const
           uint8_t *KEY)
@@ -2541,7 +3107,7 @@ compatibility with older versiosn of Nettle.
      provide a smaller value, only the first LENGTH octets of the digest
      are written.
 
-6.4.2.4 GCM-Camellia interface
+7.4.2.4 GCM-Camellia interface
 ..............................
 
 The following functions implement the case of GCM using Camellia as the
@@ -2601,7 +3167,7 @@ underlying cipher.
 
 File: nettle.info,  Node: CCM,  Next: ChaCha-Poly1305,  Prev: GCM,  Up: Authenticated encryption
 
-6.4.3 Counter with CBC-MAC mode
+7.4.3 Counter with CBC-MAC mode
 -------------------------------
 
 CCM mode is a combination of counter mode with message authentication
@@ -2609,7 +3175,7 @@ based on cipher block chaining, the same building blocks as EAX, *note
 EAX::.  It is constructed on top of a block cipher which must have a
 block size of 128 bits.  CCM mode is recommended by NIST in NIST Special
 Publication 800-38C
-(http://csrc.nist.gov/publications/nistpubs/800-38C/SP800-38C_updated-July20_2007.pdf).
+(https://csrc.nist.gov/publications/nistpubs/800-38C/SP800-38C_updated-July20_2007.pdf).
 Nettle’s support for CCM consists of a low-level general interface, a
 message encryption and authentication interface, and specific functions
 for CCM using AES as the underlying block cipher.  These interfaces are
@@ -2647,12 +3213,12 @@ maximum message length is 2^24 - 1 octets.
      counter of ‘IC+1’.
 
    CCM mode decryption operates similarly, except that the ciphertext
-and MAC are first decrypted using CTR mode to retreive the plaintext and
-authentication tag.  The authentication tag can then be recalucated from
-the authenticated data and plantext, and compared to the value in the
-message to check for authenticity.
+and MAC are first decrypted using CTR mode to retrieve the plaintext and
+authentication tag.  The authentication tag can then be recalculated
+from the authenticated data and plaintext, and compared to the value in
+the message to check for authenticity.
 
-6.4.3.1 General CCM interface
+7.4.3.1 General CCM interface
 .............................
 
 For all of the functions in the CCM interface, CIPHER is the context
@@ -2721,7 +3287,7 @@ ciphertext.  After decrypting the ciphertext ‘ccm_digest’ will return
 the encrypted MAC which should be identical to the MAC in the received
 message.
 
-6.4.3.2 CCM message interface
+7.4.3.2 CCM message interface
 .............................
 
 The CCM message fuctions provides a simple interface that will perform
@@ -2751,7 +3317,7 @@ and MLENGTH for the decryption functions.
      valid and authenticated message.  Otherwise, this function will
      return zero.
 
-6.4.3.3 CCM-AES interface
+7.4.3.3 CCM-AES interface
 .........................
 
 The AES CCM functions provide an API for using CCM mode with the AES
@@ -2857,9 +3423,9 @@ be called before using any of the other functions in this interface.
      context structure.
 
 
-File: nettle.info,  Node: ChaCha-Poly1305,  Next: nettle_aead abstraction,  Prev: CCM,  Up: Authenticated encryption
+File: nettle.info,  Node: ChaCha-Poly1305,  Next: SIV-CMAC,  Prev: CCM,  Up: Authenticated encryption
 
-6.4.4 ChaCha-Poly1305
+7.4.4 ChaCha-Poly1305
 ---------------------
 
 ChaCha-Poly1305 is a combination of the ChaCha stream cipher and the
@@ -2867,15 +3433,10 @@ poly1305 message authentication code (*note Poly1305::).  It originates
 from the NaCl cryptographic library by D. J. Bernstein et al, which
 defines a similar construction but with Salsa20 instead of ChaCha.
 
-   Nettle’s implementation ChaCha-Poly1305 should be considered
-*experimental*.  At the time of this writing, there is no authoritative
-specification for ChaCha-Poly1305, and a couple of different
-incompatible variants.  Nettle implements it using the original
-definition of ChaCha, with 64 bits (8 octets) each for the nonce and the
-block counter.  Some protocols prefer to use nonces of 12 bytes, and
-it’s a small change to ChaCha to use the upper 32 bits of the block
-counter as a nonce, instead limiting message size to 2^32 blocks or 256
-GBytes, but that variant is currently not supported.
+   Nettle’s implementation of ChaCha-Poly1305 follows ‘RFC 8439’, where
+the ChaCha cipher is initialized with a 12-byte nonce and a 4-byte block
+counter.  This allows up to 256 gigabytes of data to be encrypted using
+the same key and nonce.
 
    For ChaCha-Poly1305, the ChaCha cipher is initialized with a key, of
 256 bits, and a per-message nonce.  The first block of the key stream
@@ -2902,7 +3463,7 @@ little-endian).  Nettle defines ChaCha-Poly1305 in
      ChaCha-Poly1305 key size, 32.
 
  -- Constant: CHACHA_POLY1305_NONCE_SIZE
-     Same as the ChaCha nonce size, 16.
+     ChaCha-Poly1305 nonce size, 12.
 
  -- Constant: CHACHA_POLY1305_DIGEST_SIZE
      Digest size, 16.
@@ -2938,9 +3499,107 @@ little-endian).  Nettle defines ChaCha-Poly1305 in
      LENGTH octets of the digest are written.
 
 
-File: nettle.info,  Node: nettle_aead abstraction,  Prev: ChaCha-Poly1305,  Up: Authenticated encryption
+File: nettle.info,  Node: SIV-CMAC,  Next: nettle_aead abstraction,  Prev: ChaCha-Poly1305,  Up: Authenticated encryption
 
-6.4.5 The ‘struct nettle_aead’ abstraction
+7.4.5 Synthetic Initialization Vector AEAD
+------------------------------------------
+
+SIV-CMAC mode is a combination of counter mode with message
+authentication based on CMAC.  Unlike other counter AEAD modes, it
+provides protection against accidental nonce misuse, making it a good
+choice for stateless-servers that cannot ensure nonce uniqueness.  It is
+constructed on top of a block cipher which must have a block size of 128
+bits.  Nettle’s support for SIV-CMAC consists of a message encryption
+and authentication interface, for SIV-CMAC using AES as the underlying
+block cipher.  When a nonce is re-used with this mode, message
+authenticity is retained however an attacker can determine whether the
+same plaintext was protected with the two messages sharing the nonce.
+These interfaces are defined in ‘<nettle/siv-cmac.h>’.
+
+   Unlike other AEAD mode in SIV-CMAC the initialization vector serves
+as the tag.  That means that in the generated ciphertext the tag
+precedes the ciphertext.
+
+   Note also, that the SIV-CMAC algorithm, as specified in ‘RFC 5297’,
+introduces the notion of authenticated data which consist of multiple
+components.  For example with SIV-CMAC the authentication tag of data
+‘X’ followed by ‘Y’, is different than the concatenated data ‘X || Y’.
+The interfaces described below follow the AEAD paradigm and do not allow
+access to this feature and also require the use of a non-empty nonce.
+In the terminology of the RFC, the input to the S2V function is always a
+vector of three elements, where S1 is the authenticated data, S2 is the
+nonce, and S3 is the plaintext.
+
+7.4.5.1 General interface
+.........................
+
+ -- Constant: SIV_BLOCK_SIZE
+     SIV-CMAC’s block size, 16.
+
+ -- Constant: SIV_DIGEST_SIZE
+     Size of the SIV-CMAC digest or initialization vector, 16.
+
+ -- Constant: SIV_MIN_NONCE_SIZE
+     The the minimum size for an SIV-CMAC nonce, 1.
+
+7.4.5.2 SIV-CMAC-AES interface
+..............................
+
+The AES SIV-CMAC functions provide an API for using SIV-CMAC mode with
+the AES block ciphers.  The parameters all have the same meaning as the
+general and message interfaces, except that the CIPHER, F, and CTX
+parameters are replaced with an AES context structure, and a set-key
+function must be called before using any of the other functions in this
+interface.
+
+ -- Context struct: struct siv_cmac_aes128_ctx
+     Holds state corresponding to a particular message encrypted using
+     the AES-128 block cipher.
+
+ -- Context struct: struct siv_cmac_aes256_ctx
+     Holds state corresponding to a particular message encrypted using
+     the AES-256 block cipher.
+
+ -- Function: void siv_cmac_aes128_set_key (struct siv_cmac_aes128_ctx
+          *CTX, const uint8_t *KEY)
+ -- Function: void siv_cmac_aes256_set_key (struct siv_cmac_aes256_ctx
+          *CTX, const uint8_t *KEY)
+     Initializes the encryption key for the AES block cipher.  One of
+     these functions must be called before any of the other functions in
+     the AES SIV-CMAC interface.
+
+ -- Function: void siv_cmac_aes128_encrypt_message (struct
+          siv_cmac_aes128_ctx *CTX, size_t NLENGTH, const uint8_t
+          *NONCE, size_t ALENGTH, const uint8_t *ADATA, size_t CLENGTH,
+          uint8_t *DST, const uint8_t *SRC)
+ -- Function: void siv_cmac_aes256_encrypt_message (struct
+          siv_cmac_aes256_ctx *CTX, size_t NLENGTH, const uint8_t
+          *NONCE, size_t ALENGTH, const uint8_t *ADATA, size_t CLENGTH,
+          uint8_t *DST, const uint8_t *SRC)
+     Computes the message digest from the ADATA and SRC parameters,
+     encrypts the plaintext from SRC, prepends the initialization vector
+     to the ciphertext and outputs it to DST.  The CLENGTH variable must
+     be equal to the length of SRC plus ‘SIV_DIGEST_SIZE’.
+
+ -- Function: int siv_cmac_aes128_decrypt_message (struct
+          siv_cmac_aes128_ctx *CTX, size_t NLENGTH, const uint8_t
+          *NONCE, size_t ALENGTH, const uint8_t *ADATA, size_t MLENGTH,
+          uint8_t *DST, const uint8_t *SRC)
+ -- Function: int siv_cmac_aes256_decrypt_message (struct
+          siv_cmac_aes128_ctx *CTX, size_t NLENGTH, const uint8_t
+          *NONCE, size_t ALENGTH, const uint8_t *ADATA, size_t MLENGTH,
+          uint8_t *DST, const uint8_t *SRC)
+     Decrypts the ciphertext from SRC, outputs the plaintext to DST,
+     recalculates the initialization vector from ADATA and the
+     plaintext.  If the values of the received and calculated
+     initialization vector are equal, this will return 1 indicating a
+     valid and authenticated message.  Otherwise, this function will
+     return zero.
+
+
+File: nettle.info,  Node: nettle_aead abstraction,  Prev: SIV-CMAC,  Up: Authenticated encryption
+
+7.4.6 The ‘struct nettle_aead’ abstraction
 ------------------------------------------
 
 Nettle includes a struct including information about the supported hash
@@ -2965,7 +3624,7 @@ functions.  It is defined in ‘<nettle/nettle-meta.h>’.
 
    Nettle also exports a list of all these constructions.
 
- -- Function: const struct nettle_aead **nettle_get_aeads(void)
+ -- Function: const struct nettle_aead ** nettle_get_aeads (void)
      Returns a NULL-terminated list of pointers to supported
      algorithms.This list can be used to dynamically enumerate or search
      the supported algorithms.
@@ -2977,7 +3636,7 @@ functions.  It is defined in ‘<nettle/nettle-meta.h>’.
 
 File: nettle.info,  Node: Keyed hash functions,  Next: Key derivation functions,  Prev: Authenticated encryption,  Up: Reference
 
-6.5 Keyed Hash Functions
+7.5 Keyed Hash Functions
 ========================
 
 A “keyed hash function”, or “Message Authentication Code” (MAC) is a
@@ -3010,12 +3669,13 @@ signatures as well.
 
 * HMAC::
 * UMAC::
+* CMAC::
 * Poly1305::
 
 
-File: nettle.info,  Node: HMAC,  Next: UMAC,  Prev: Keyed hash functions,  Up: Keyed hash functions
+File: nettle.info,  Node: HMAC,  Next: UMAC,  Up: Keyed hash functions
 
-6.5.1 HMAC
+7.5.1 HMAC
 ----------
 
 One can build keyed hash functions from ordinary hash functions.  Older
@@ -3039,7 +3699,7 @@ abstract functions that use a pointer to a ‘struct nettle_hash’ to
 represent the underlying hash function and ‘void *’ pointers that point
 to three different context structs for that hash function.  There are
 also concrete functions for HMAC-MD5, HMAC-RIPEMD160 HMAC-SHA1,
-HMAC-SHA256, and HMAC-SHA512.  First, the abstract functions:
+HMAC-SHA256, HMAC-SHA512, and HMAC-SM3.  First, the abstract functions:
 
  -- Function: void hmac_set_key (void *OUTER, void *INNER, void *STATE,
           const struct nettle_hash *H, size_t LENGTH, const uint8_t
@@ -3102,13 +3762,10 @@ correctly.
 function directly, or the update function of the underlying hash
 function.
 
-6.5.2 Concrete HMAC functions
------------------------------
+   Now we come to the specialized HMAC functions, which are easier to
+use than the general HMAC functions.
 
-Now we come to the specialized HMAC functions, which are easier to use
-than the general HMAC functions.
-
-6.5.2.1 HMAC-MD5
+7.5.1.1 HMAC-MD5
 ................
 
  -- Context struct: struct hmac_md5_ctx
@@ -3130,7 +3787,7 @@ than the general HMAC functions.
      This function also resets the context for processing new messages,
      with the same key.
 
-6.5.2.2 HMAC-RIPEMD160
+7.5.1.2 HMAC-RIPEMD160
 ......................
 
  -- Context struct: struct hmac_ripemd160_ctx
@@ -3152,7 +3809,7 @@ than the general HMAC functions.
      This function also resets the context for processing new messages,
      with the same key.
 
-6.5.2.3 HMAC-SHA1
+7.5.1.3 HMAC-SHA1
 .................
 
  -- Context struct: struct hmac_sha1_ctx
@@ -3174,7 +3831,7 @@ than the general HMAC functions.
      This function also resets the context for processing new messages,
      with the same key.
 
-6.5.2.4 HMAC-SHA256
+7.5.1.4 HMAC-SHA256
 ...................
 
  -- Context struct: struct hmac_sha256_ctx
@@ -3196,7 +3853,7 @@ than the general HMAC functions.
      This function also resets the context for processing new messages,
      with the same key.
 
-6.5.2.5 HMAC-SHA512
+7.5.1.5 HMAC-SHA512
 ...................
 
  -- Context struct: struct hmac_sha512_ctx
@@ -3218,10 +3875,32 @@ than the general HMAC functions.
      This function also resets the context for processing new messages,
      with the same key.
 
-
-File: nettle.info,  Node: UMAC,  Next: Poly1305,  Prev: HMAC,  Up: Keyed hash functions
+7.5.1.6 HMAC-SM3
+................
 
-6.5.3 UMAC
+ -- Context struct: struct hmac_sm3_ctx
+
+ -- Function: void hmac_sm3_set_key (struct hmac_sm3_ctx *CTX, size_t
+          KEY_LENGTH, const uint8_t *KEY)
+     Initializes the context with the key.
+
+ -- Function: void hmac_sm3_update (struct hmac_sm3_ctx *CTX, size_t
+          LENGTH, const uint8_t *DATA)
+     Process some more data.
+
+ -- Function: void hmac_sm3_digest (struct hmac_sm3_ctx *CTX, size_t
+          LENGTH, uint8_t *DIGEST)
+     Extracts the MAC, writing it to DIGEST.  LENGTH may be smaller than
+     ‘SM3_DIGEST_SIZE’, in which case only the first LENGTH octets of
+     the MAC are written.
+
+     This function also resets the context for processing new messages,
+     with the same key.
+
+
+File: nettle.info,  Node: UMAC,  Next: CMAC,  Prev: HMAC,  Up: Keyed hash functions
+
+7.5.2 UMAC
 ----------
 
 UMAC is a message authentication code based on universal hashing, and
@@ -3342,9 +4021,87 @@ in Nettle.
      explicitly for each message.
 
 
-File: nettle.info,  Node: Poly1305,  Prev: UMAC,  Up: Keyed hash functions
+File: nettle.info,  Node: CMAC,  Next: Poly1305,  Prev: UMAC,  Up: Keyed hash functions
 
-6.5.4 Poly1305
+7.5.3 CMAC
+----------
+
+CMAC is a message authentication code based on CBC encryption mode.  It
+is suitable for systems where block ciphers are preferrable and perform
+better than hash functions.  CMAC-128 is specified in ‘RFC4493’.  The
+block size is always 128 bits (16 octets).  CMAC-64 is specified by NIST
+Special Publication 800-38B
+(https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38B.pdf).
+The block size is always 64 bits (8 octets).
+
+   Nettle provides helper functions for CMAC-128 with the AES block
+cipher and for CMAC-64 with the Tripple-DES block cipher.
+
+   Nettle defines CMAC in ‘<nettle/cmac.h>’.
+
+ -- Context struct: struct cmac_aes128_ctx
+ -- Context struct: struct cmac_aes256_ctx
+
+ -- Constant: CMAC128_DIGEST_SIZE
+     The size of an CMAC-128 digest, 16.
+
+ -- Function: void cmac_aes128_set_key (struct cmac_aes128_ctx *CTX,
+          const uint8_t *KEY)
+     This function initializes the CMAC context struct for AES-128.
+
+ -- Function: void cmac_aes128_update (struct cmac_aes128_ctx *CTX,
+          size_t LENGTH, const uint8_t *DATA)
+     This function is called zero or more times to process the message.
+
+ -- Function: void cmac_aes128_digest (struct cmac_aes128_ctx *CTX,
+          size_t LENGTH, uint8_t *DIGEST)
+     Extracts the MAC of the message, writing it to DIGEST.  LENGTH is
+     usually equal to the specified output size, but if you provide a
+     smaller value, only the first LENGTH octets of the MAC are written.
+     This function resets the context for processing of a new message
+     with the same key.
+
+ -- Function: void cmac_aes256_set_key (struct cmac_aes256_ctx *CTX,
+          const uint8_t *KEY)
+     This function initializes the CMAC context struct for AES-256.
+
+ -- Function: void cmac_aes256_update (struct cmac_aes256_ctx *CTX,
+          size_t LENGTH, const uint8_t *DATA)
+     This function is called zero or more times to process the message.
+
+ -- Function: void cmac_aes256_digest (struct cmac_aes256_ctx *CTX,
+          size_t LENGTH, uint8_t *DIGEST)
+     Extracts the MAC of the message, writing it to DIGEST.  LENGTH is
+     usually equal to the specified output size, but if you provide a
+     smaller value, only the first LENGTH octets of the MAC are written.
+     This function resets the context for processing of a new message
+     with the same key.
+
+ -- Context struct: struct cmac_des3_ctx
+
+ -- Constant: CMAC64_DIGEST_SIZE
+     The size of an CMAC-64 digest, 8.
+
+ -- Function: void cmac_des3_set_key (struct cmac_des3_ctx *CTX, const
+          uint8_t *KEY)
+     This function initializes the CMAC context struct for Tripple-DES.
+
+ -- Function: void cmac_des3_update (struct cmac_des3_ctx *CTX,size_t
+          LENGTH, const uint8_t *DATA)
+     This function is called zero or more times to process the message.
+
+ -- Function: void cmac_des3_digest (struct cmac_des3_ctx *CTX, size_t
+          LENGTH, uint8_t *DIGEST)
+     Extracts the MAC of the message, writing it to DIGEST.  LENGTH is
+     usually equal to the specified output size, but if you provide a
+     smaller value, only the first LENGTH octets of the MAC are written.
+     This function resets the context for processing of a new message
+     with the same key.
+
+
+File: nettle.info,  Node: Poly1305,  Prev: CMAC,  Up: Keyed hash functions
+
+7.5.4 Poly1305
 --------------
 
 Poly1305-AES is a message authentication code designed by D. J.
@@ -3366,7 +4123,7 @@ polynomial coefficients modulo 2^130 - 5, and the polynomial is
 evaluated at the point ‘r’.  Finally, this value is reduced modulo
 2^128, and added (also modulo 2^128) to the encrypted nonce, to produce
 an 128-bit authenticator for the message.  See
-<http://cr.yp.to/mac/poly1305-20050329.pdf> for further details.
+<https://cr.yp.to/mac/poly1305-20050329.pdf> for further details.
 
    Clearly, variants using a different cipher than AES could be defined.
 Another variant is the ChaCha-Poly1305 AEAD construction (*note
@@ -3407,7 +4164,7 @@ ChaCha-Poly1305::).  Nettle defines Poly1305-AES in ‘nettle/poly1305.h’.
 
 File: nettle.info,  Node: Key derivation functions,  Next: Public-key algorithms,  Prev: Keyed hash functions,  Up: Reference
 
-6.6 Key derivation Functions
+7.6 Key derivation Functions
 ============================
 
 A “key derivation function” (KDF) is a function that from a given
@@ -3417,7 +4174,7 @@ a password or passphrase, and its purpose is typically to strengthen it
 and protect against certain pre-computation attacks by using salting and
 expensive computation.
 
-6.6.1 HKDF: HMAC-based Extract-and-Expand
+7.6.1 HKDF: HMAC-based Extract-and-Expand
 -----------------------------------------
 
 HKDF is a key derivation function used as a building block of
@@ -3459,7 +4216,7 @@ operate on any HMAC implemented via the ‘nettle_hash_update_func’, and
      output length LENGTH.  The output buffer is DST which must have
      room for at least LENGTH octets.
 
-6.6.2 PBKDF2
+7.6.2 PBKDF2
 ------------
 
 The most well known PBKDF is the ‘PKCS #5 PBKDF2’ described in ‘RFC
@@ -3468,8 +4225,9 @@ The most well known PBKDF is the ‘PKCS #5 PBKDF2’ described in ‘RFC
    Nettle’s PBKDF2 functions are defined in ‘<nettle/pbkdf2.h>’.  There
 is an abstract function that operate on any PRF implemented via the
 ‘nettle_hash_update_func’, ‘nettle_hash_digest_func’ interfaces.  There
-is also helper macros and concrete functions PBKDF2-HMAC-SHA1 and
-PBKDF2-HMAC-SHA256.  First, the abstract function:
+is also helper macros and concrete functions PBKDF2-HMAC-SHA1,
+PBKDF2-HMAC-SHA256, PBKDF2-HMAC-SHA384 and PBKDF2-HMAC-SHA512.  First,
+the abstract function:
 
  -- Function: void pbkdf2 (void *mac_ctx, nettle_hash_update_func
           *update, nettle_hash_digest_func *digest, size_t digest_size,
@@ -3497,13 +4255,13 @@ correctly.
      desired derived output length LENGTH.  The output buffer is DST
      which must have room for at least LENGTH octets.
 
-6.6.3 Concrete PBKDF2 functions
+7.6.3 Concrete PBKDF2 functions
 -------------------------------
 
 Now we come to the specialized PBKDF2 functions, which are easier to use
 than the general PBKDF2 function.
 
-6.6.3.1 PBKDF2-HMAC-SHA1
+7.6.3.1 PBKDF2-HMAC-SHA1
 ........................
 
  -- Function: void pbkdf2_hmac_sha1 (size_t KEY_LENGTH, const uint8_t
@@ -3514,7 +4272,7 @@ than the general PBKDF2 function.
      SALT_LENGTH, with iteration counter ITERATIONS (> 0).  The output
      buffer is DST which must have room for at least LENGTH octets.
 
-6.6.3.2 PBKDF2-HMAC-SHA256
+7.6.3.2 PBKDF2-HMAC-SHA256
 ..........................
 
  -- Function: void pbkdf2_hmac_sha256 (size_t KEY_LENGTH, const uint8_t
@@ -3526,10 +4284,34 @@ than the general PBKDF2 function.
      output buffer is DST which must have room for at least LENGTH
      octets.
 
+7.6.3.3 PBKDF2-HMAC-SHA384
+..........................
+
+ -- Function: void pbkdf2_hmac_sha384 (size_t KEY_LENGTH, const uint8_t
+          *KEY, unsigned ITERATIONS, size_t SALT_LENGTH, const uint8_t
+          *SALT, size_t LENGTH, uint8_t *DST)
+     PBKDF2 with HMAC-SHA384.  Derive LENGTH bytes of key into buffer
+     DST using the password KEY of length KEY_LENGTH and salt SALT of
+     length SALT_LENGTH, with iteration counter ITERATIONS (> 0).  The
+     output buffer is DST which must have room for at least LENGTH
+     octets.
+
+7.6.3.4 PBKDF2-HMAC-SHA512
+..........................
+
+ -- Function: void pbkdf2_hmac_sha512 (size_t KEY_LENGTH, const uint8_t
+          *KEY, unsigned ITERATIONS, size_t SALT_LENGTH, const uint8_t
+          *SALT, size_t LENGTH, uint8_t *DST)
+     PBKDF2 with HMAC-SHA512.  Derive LENGTH bytes of key into buffer
+     DST using the password KEY of length KEY_LENGTH and salt SALT of
+     length SALT_LENGTH, with iteration counter ITERATIONS (> 0).  The
+     output buffer is DST which must have room for at least LENGTH
+     octets.
+
 
 File: nettle.info,  Node: Public-key algorithms,  Next: Randomness,  Prev: Key derivation functions,  Up: Reference
 
-6.7 Public-key algorithms
+7.7 Public-key algorithms
 =========================
 
 Nettle uses GMP, the GNU bignum library, for all calculations with large
@@ -3604,9 +4386,9 @@ public key, and to no others”.
 * Elliptic curves::             Elliptic curves and ECDSA
 
 
-File: nettle.info,  Node: RSA,  Next: DSA,  Prev: Public-key algorithms,  Up: Public-key algorithms
+File: nettle.info,  Node: RSA,  Next: DSA,  Up: Public-key algorithms
 
-6.7.1 RSA
+7.7.1 RSA
 ---------
 
 The RSA algorithm was the first practical digital signature algorithm
@@ -3679,7 +4461,7 @@ of the modulo ‘n’, with some margin.
    To decrypt the message, one needs the private key to compute ‘m = c^e
 mod n’ followed by checking and removing the padding.
 
-6.7.1.1 Nettle’s RSA support
+7.7.1.1 Nettle’s RSA support
 ............................
 
 Nettle represents RSA keys using two structures that contain large
@@ -3887,7 +4669,7 @@ advantage of a randomly choosen salt value, which could enhance the
 security by causing output to be different for equivalent inputs.
 However, assuming the same security level as inverting the RSA
 algorithm, a longer salt value does not always mean a better security
-<http://www.iacr.org/archive/eurocrypt2002/23320268/coron.pdf>.  The
+<https://www.iacr.org/archive/eurocrypt2002/23320268/coron.pdf>.  The
 typical choices of the length are between 0 and the digest size of the
 underlying hash function.
 
@@ -4006,7 +4788,7 @@ the result is the same.
 
 File: nettle.info,  Node: DSA,  Next: Elliptic curves,  Prev: RSA,  Up: Public-key algorithms
 
-6.7.2 DSA
+7.7.2 DSA
 ---------
 
 The DSA digital signature algorithm is more complex than RSA.  It was
@@ -4115,7 +4897,7 @@ for some specialized applications.
 source is a serious disadvantage.  If you ever use the same ‘k’ (and
 ‘r’) for two different message, you leak your private key.
 
-6.7.2.1 Nettle’s DSA support
+7.7.2.1 Nettle’s DSA support
 ............................
 
 Like for RSA, Nettle represents DSA keys using two structures,
@@ -4138,7 +4920,7 @@ DSA interface is defined in ‘<nettle/dsa.h>’.
           *RANDOM_CTX, nettle_random_func *RANDOM, void *PROGRESS_CTX,
           nettle_progress_func *PROGRESS, unsigned P_BITS, unsigned
           Q_BITS)
-     Generates paramaters of a new group.  The PARAMS struct should be
+     Generates parameters of a new group.  The PARAMS struct should be
      initialized before you call this function.
 
      RANDOM_CTX and RANDOM is a randomness generator.
@@ -4169,6 +4951,7 @@ DSA interface is defined in ‘<nettle/dsa.h>’.
    Signatures are represented using the structure below.
 
  -- Context struct: dsa_signature r s
+     The R and S fields are both of type ‘mpz_t’.
 
  -- Function: void dsa_signature_init (struct dsa_signature *SIGNATURE)
  -- Function: void dsa_signature_clear (struct dsa_signature *SIGNATURE)
@@ -4176,8 +4959,8 @@ DSA interface is defined in ‘<nettle/dsa.h>’.
      signature, and call ‘dsa_signature_clear’ when you are finished
      with it.
 
-   Keys are represented as bignums, of type ‘mpz_t’.  A public keys
-represent a group element, and is of the same size as ‘p’, while a
+   Keys are represented as bignums, of type ‘mpz_t’.  A public key
+represents a group element, and is of the same size as ‘p’, while a
 private key is an exponent, of the same size as ‘q’.
 
  -- Function: int dsa_sign (const struct dsa_params *PARAMS, const mpz_t
@@ -4213,7 +4996,7 @@ private key is an exponent, of the same size as ‘q’.
      octets and store them at ‘dst’.  For advice, see *Note
      Randomness::.
 
-6.7.2.2 Old, deprecated, DSA interface
+7.7.2.2 Old, deprecated, DSA interface
 ......................................
 
 Versions before nettle-3.0 used a different interface for DSA
@@ -4326,7 +5109,7 @@ RSA function.
 
 File: nettle.info,  Node: Elliptic curves,  Prev: DSA,  Up: Public-key algorithms
 
-6.7.3 Elliptic curves
+7.7.3 Elliptic curves
 ---------------------
 
 For cryptographic purposes, an elliptic curve is a mathematical group of
@@ -4352,12 +5135,13 @@ bitsize of the curve’s prime p, e.g., 256 bits for the SECP 256R1 curve.
 
 * Side-channel silence::
 * ECDSA::
-* Curve 25519::
+* GOSTDSA::
+* Curve 25519 and Curve 448::
 
 
 File: nettle.info,  Node: Side-channel silence,  Next: ECDSA,  Up: Elliptic curves
 
-6.7.3.1 Side-channel silence
+7.7.3.1 Side-channel silence
 ............................
 
 Nettle’s implementation of the elliptic curve operations is intended to
@@ -4385,9 +5169,9 @@ memory, not on the actual data bits.  This implies a performance penalty
 in several of the building blocks.
 
 
-File: nettle.info,  Node: ECDSA,  Next: Curve 25519,  Prev: Side-channel silence,  Up: Elliptic curves
+File: nettle.info,  Node: ECDSA,  Next: GOSTDSA,  Prev: Side-channel silence,  Up: Elliptic curves
 
-6.7.3.2 ECDSA
+7.7.3.2 ECDSA
 .............
 
 ECDSA is a variant of the DSA digital signature scheme (*note DSA::),
@@ -4421,7 +5205,7 @@ the data types used to represent public and private keys.
      functions as GMP.
 
  -- Function: void ecc_point_clear (struct ecc_point *P)
-     Deallocate storage.
+     Deallocate storage allocated by previous ecc_point_init.
 
  -- Function: int ecc_point_set (struct ecc_point *P, const mpz_t X,
           const mpz_t Y)
@@ -4447,7 +5231,7 @@ the data types used to represent public and private keys.
      ECC.  Allocates storage using the same allocation functions as GMP.
 
  -- Function: void ecc_scalar_clear (struct ecc_scalar *S)
-     Deallocate storage.
+     Deallocate the storage allocated by previous ecc_scalar_init.
 
  -- Function: int ecc_scalar_set (struct ecc_scalar *S, const mpz_t Z)
      Check that Z is in the correct range.  If so, copies the value to S
@@ -4462,11 +5246,11 @@ used.
  -- Function: void ecdsa_sign (const struct ecc_scalar *KEY, void
           *RANDOM_CTX, nettle_random_func *RANDOM, size_t DIGEST_LENGTH,
           const uint8_t *DIGEST, struct dsa_signature *SIGNATURE)
-     Uses the private key KEY to create a signature on DIGEST.
+     Uses the private key KEY to create a signature of DIGEST.
      RANDOM_CTX and RANDOM is a randomness generator.
      ‘random(random_ctx, length, dst)’ should generate ‘length’ random
      octets and store them at ‘dst’.  The signature is stored in
-     SIGNATURE, in the same was as for plain DSA.
+     SIGNATURE, in the same way as for plain DSA.
 
  -- Function: int ecdsa_verify (const struct ecc_point *PUB, size_t
           LENGTH, const uint8_t *DIGEST, const struct dsa_signature
@@ -4490,10 +5274,88 @@ used.
      Randomness::.
 
 
-File: nettle.info,  Node: Curve 25519,  Prev: ECDSA,  Up: Elliptic curves
+File: nettle.info,  Node: GOSTDSA,  Next: Curve 25519 and Curve 448,  Prev: ECDSA,  Up: Elliptic curves
 
-6.7.3.3 Curve25519
-..................
+7.7.3.3 GOSTDSA
+...............
+
+GOSTDSA (GOST R 34.10-2001, GOST R 34.10-2012) is a variant of the DSA
+(*note DSA::) and ECDSA (*note ECDSA::) digital signature schemes, which
+works over an elliptic curve group.  Original documents are written in
+Russian.  English translations are provided in ‘RFC 5832’ and ‘RFC
+7091’.  While technically nothing stops one from using GOSTDSA over any
+curve, it is defined only over several 256 and 512-bit curves.  Like DSA
+and ECDSA, creating a signature requires a unique random nonce
+(repeating the nonce with two different messages reveals the private
+key, and any leak or bias in the generation of the nonce also leaks
+information about the key).
+
+   GOST R 34.10-2001 was defined to use GOST R 34.11-94 hash function
+(GOSTHASH94 and GOSTHASH94CP, ‘RFC 5831’).  GOST R 34.10-2012 is defined
+to use GOST R 34.11-2012 hash function (Streebog, ‘RFC 6986’) of
+corresponding size (256 or 512) depending on curve size.
+
+   Nettle defines GOSTDSA in ‘<nettle/gostdsa.h>’.  GOSTDSA reuses ECDSA
+data types (‘struct ecc_point’, ‘struct ecc_scalar’) to represent public
+and private keys.  Also to generate a new GOSTDSA key pair one has to
+use ‘ecdsa_generate_keypair()’ function.
+
+   To create and verify GOSTDSA signatures, the following functions are
+used.
+
+ -- Function: void gostdsa_sign (const struct ecc_scalar *KEY, void
+          *RANDOM_CTX, nettle_random_func *RANDOM, size_t DIGEST_LENGTH,
+          const uint8_t *DIGEST, struct dsa_signature *SIGNATURE)
+     Uses the private key KEY to create a signature of DIGEST.
+     RANDOM_CTX and RANDOM is a randomness generator.
+     ‘random(random_ctx, length, dst)’ should generate ‘length’ random
+     octets and store them at ‘dst’.  The signature is stored in
+     SIGNATURE, in the same was as for plain DSA.
+
+ -- Function: int gostdsa_verify (const struct ecc_point *PUB, size_t
+          LENGTH, const uint8_t *DIGEST, const struct dsa_signature
+          *SIGNATURE)
+     Uses the public key PUB to verify that SIGNATURE is a valid
+     signature for the message digest DIGEST (of LENGTH octets).
+     Returns 1 if the signature is valid, otherwise 0.
+
+   For historical reason several curve IDs (OIDs) may correspond to a
+single curve/generator combination.  Following list defines
+correspondence between nettle’s view on curves and actual identifiers
+defined in ‘RFC 4357’ and ‘RFC 7836’.
+
+ -- Function: const struct ecc_curve nettle_get_gost_gc256b(void)
+     Returns curve corresponding to following identifiers:
+        • id-GostR3410-2001-CryptoPro-A-ParamSet (‘RFC 4357’)
+        • id-GostR3410-2001-CryptoPro-XchA-ParamSet (‘RFC 4357’)
+        • id-tc26-gost-3410-12-256-paramSetB
+
+ -- Function: const struct ecc_curve nettle_get_gost_gc512a(void)
+     Returns curve corresponding to following identifiers:
+        • id-tc26-gost-3410-12-512-paramSetA (‘RFC 7836’)
+
+   For GOST key pairs key derivation/key agreement function (VKO) is
+defined in ‘RFC 4357’ and ‘RFC 7836’.  Basically shared key is equal to
+hash(cofactor * ukm * priv * pub).  Nettle library provides a function
+that does multiplication.  Caller should do hashing on his own (it will
+be either GOST R 34.11-94 (*note GOSTHASH94CP::) or GOST R 34.11-2012,
+Streebog, which nor part of the library yet).
+
+ -- Function: void gostdsa_vko (const struct ecc_scalar *PRIV, const
+          struct ecc_point *PUB, size_t UKM_LENGTH, const uint8_t *UKM,
+          uint8_t *OUT)
+     Uses private key PRIV, public ket PUB and shared key material UKM
+     to generate shared secret, written to buffer OUT.  The buffer
+     should be of the size equal to 2 private key lengths: 64 bytes for
+     256 bit curves and 128 bytes for 512 bit ones.  UKM is a shared key
+     material, usually transferred in cleartext.  It does not have to be
+     secret.
+
+
+File: nettle.info,  Node: Curve 25519 and Curve 448,  Prev: GOSTDSA,  Up: Elliptic curves
+
+7.7.3.4 Curve25519 and Curve448
+...............................
 
 Curve25519 is an elliptic curve of Montgomery type, y^2 = x^3 + 486662
 x^2 + x (mod p), with p = 2^255 - 19.  Montgomery curves have the
@@ -4559,7 +5421,38 @@ of the point input to curve25519_mul was not ignored.  The
      This function is intended to be compatible with the function
      ‘crypto_scalar_mult’ in the NaCl library.
 
-6.7.3.4 EdDSA
+   Similarly, Nettle also implements Curve448, an elliptic curve of
+Montgomery type, y^2 = x^3 + 156326 x^2 + x (mod p), with p = 2^448 -
+2^224 - 1.  This particular curve was proposed by Mike Hamburg in 2015,
+for fast Diffie-Hellman key exchange, and is also described in ‘RFC
+7748’.
+
+   Nettle defines Curve 448 in ‘<nettle/curve448.h>’.
+
+ -- Constant: CURVE448_SIZE
+     The octet length of the strings representing curve448 points and
+     scalars, 56.
+
+ -- Function: void curve448_mul_g (uint8_t *Q, const uint8_t *N)
+     Computes Q = N G, where G is the group generator and N is an
+     integer.  The input argument N and the output argument Q use a
+     little-endian representation of the scalar and the x-coordinate,
+     respectively.  They are both of size ‘CURVE448_SIZE’.
+
+     This function is intended to be compatible with the function
+     ‘crypto_scalar_mult_base’ in the NaCl library.
+
+ -- Function: void curve448_mul (uint8_t *Q, const uint8_t *N, const
+          uint8_t *P)
+     Computes Q = N P, where P is an input point and N is an integer.
+     The input arguments N and P and the output argument Q use a
+     little-endian representation of the scalar and the x-coordinates,
+     respectively.  They are all of size ‘CURVE448_SIZE’.
+
+     This function is intended to be compatible with the function
+     ‘crypto_scalar_mult’ in the NaCl library.
+
+7.7.3.5 EdDSA
 .............
 
 EdDSA is a signature scheme proposed by D. J. Bernstein et al.  in 2011.
@@ -4604,10 +5497,34 @@ lost.
      Verifies a message using the provided public key.  Returns 1 if the
      signature is valid, otherwise 0.
 
+   Nettle also provides Ed448, an EdDSA signature scheme based on an
+Edwards curve equivalent to curve448.
+
+ -- Constant: ED448_KEY_SIZE
+     The size of a private or public Ed448 key, 57 octets.
+
+ -- Constant: ED448_SIGNATURE_SIZE
+     The size of an Ed448 signature, 114 octets.
+
+ -- Function: void ed448_shake256_public_key (uint8_t *PUB, const
+          uint8_t *PRIV)
+     Computes the public key corresponding to the given private key.
+     Both input and output are of size ‘ED448_KEY_SIZE’.
+
+ -- Function: void ed448_shake256_sign (const uint8_t *PUB, const
+          uint8_t *PRIV, size_t LENGTH, const uint8_t *MSG, uint8_t
+          *SIGNATURE)
+     Signs a message using the provided key pair.
+
+ -- Function: int ed448_shake256_verify (const uint8_t *PUB, size_t
+          LENGTH, const uint8_t *MSG, const uint8_t *SIGNATURE)
+     Verifies a message using the provided public key.  Returns 1 if the
+     signature is valid, otherwise 0.
+
 
 File: nettle.info,  Node: Randomness,  Next: ASCII encoding,  Prev: Public-key algorithms,  Up: Reference
 
-6.8 Randomness
+7.8 Randomness
 ==============
 
 A crucial ingredient in many cryptographic contexts is randomness: Let
@@ -4780,13 +5697,13 @@ from a small seed.
 
    The recommended generator to use is Yarrow, described below.
 
-6.8.1 Yarrow
+7.8.1 Yarrow
 ------------
 
 Yarrow is a family of pseudo-randomness generators, designed for
 cryptographic use, by John Kelsey, Bruce Schneier and Niels Ferguson.
 Yarrow-160 is described in a paper at
-<http://www.counterpane.com/yarrow.html>, and it uses SHA1 and
+<https://www.counterpane.com/yarrow.html>, and it uses SHA1 and
 triple-DES, and has a 160-bit internal state.  Nettle implements
 Yarrow-256, which is similar, but uses SHA256 and AES to get an internal
 state of 256 bits.
@@ -4910,7 +5827,7 @@ User keyboard input.
 
 File: nettle.info,  Node: ASCII encoding,  Next: Miscellaneous functions,  Prev: Randomness,  Up: Reference
 
-6.9 ASCII encoding
+7.9 ASCII encoding
 ==================
 
 Encryption will transform your data from text into binary format, and
@@ -5058,7 +5975,7 @@ there is no encoding context necessary for doing base16 encoding.
 
 File: nettle.info,  Node: Miscellaneous functions,  Next: Compatibility functions,  Prev: ASCII encoding,  Up: Reference
 
-6.10 Miscellaneous functions
+7.10 Miscellaneous functions
 ============================
 
  -- Function: void * memxor (void *DST, const void *SRC, size_t N)
@@ -5084,7 +6001,7 @@ are also declared in ‘<nettle/memxor.h>’.
 
 File: nettle.info,  Node: Compatibility functions,  Prev: Miscellaneous functions,  Up: Reference
 
-6.11 Compatibility functions
+7.11 Compatibility functions
 ============================
 
 For convenience, Nettle includes alternative interfaces to some
@@ -5097,20 +6014,10 @@ implementation.  Nettle defines a compatible interface to MD5 in
 ‘<nettle/md5-compat.h>’.  This file defines the typedef ‘MD5_CTX’, and
 declares the functions ‘MD5Init’, ‘MD5Update’ and ‘MD5Final’.
 
-   Eric Young’s “libdes” (also part of OpenSSL) is a quite popular DES
-implementation.  Nettle includes a subset if its interface in
-‘<nettle/des-compat.h>’.  This file defines the typedefs
-‘des_key_schedule’ and ‘des_cblock’, two constants ‘DES_ENCRYPT’ and
-‘DES_DECRYPT’, and declares one global variable ‘des_check_key’, and the
-functions ‘des_cbc_cksum’ ‘des_cbc_encrypt’, ‘des_ecb2_encrypt’,
-‘des_ecb3_encrypt’, ‘des_ecb_encrypt’, ‘des_ede2_cbc_encrypt’,
-‘des_ede3_cbc_encrypt’, ‘des_is_weak_key’, ‘des_key_sched’,
-‘des_ncbc_encrypt’ ‘des_set_key’, and ‘des_set_odd_parity’.
-
 
 File: nettle.info,  Node: Nettle soup,  Next: Installation,  Prev: Reference,  Up: Top
 
-7 Traditional Nettle Soup
+8 Traditional Nettle Soup
 *************************
 
 For the serious nettle hacker, here is a recipe for nettle soup.  4
@@ -5139,7 +6046,7 @@ boil for a few minutes.  Season with salt and pepper.
 
 File: nettle.info,  Node: Installation,  Next: Index,  Prev: Nettle soup,  Up: Top
 
-8 Installation
+9 Installation
 **************
 
 Nettle uses ‘autoconf’.  To build it, unpack the source and run
@@ -5185,35 +6092,41 @@ Function and Concept Index
  [index ]
 * Menu:
 
+* 3DES:                                  DES3.                (line   6)
+* ABI compatibility:                     Compatibility.       (line   6)
 * AEAD:                                  Authenticated encryption.
                                                               (line   6)
-* aes128_decrypt:                        Cipher functions.    (line 156)
-* aes128_encrypt:                        Cipher functions.    (line 143)
-* aes128_invert_key:                     Cipher functions.    (line 126)
-* aes128_set_decrypt_key:                Cipher functions.    (line 110)
-* aes128_set_encrypt_key:                Cipher functions.    (line 108)
-* aes192_decrypt:                        Cipher functions.    (line 158)
-* aes192_encrypt:                        Cipher functions.    (line 145)
-* aes192_invert_key:                     Cipher functions.    (line 128)
-* aes192_set_decrypt_key:                Cipher functions.    (line 114)
-* aes192_set_encrypt_key:                Cipher functions.    (line 112)
-* aes256_decrypt:                        Cipher functions.    (line 160)
-* aes256_encrypt:                        Cipher functions.    (line 147)
-* aes256_invert_key:                     Cipher functions.    (line 130)
-* aes256_set_decrypt_key:                Cipher functions.    (line 118)
-* aes256_set_encrypt_key:                Cipher functions.    (line 116)
-* aes_decrypt:                           Cipher functions.    (line 162)
-* aes_encrypt:                           Cipher functions.    (line 149)
-* aes_invert_key:                        Cipher functions.    (line 132)
-* aes_set_decrypt_key:                   Cipher functions.    (line 122)
-* aes_set_encrypt_key:                   Cipher functions.    (line 120)
-* arcfour_crypt:                         Cipher functions.    (line 214)
-* arcfour_set_key:                       Cipher functions.    (line 209)
-* arctwo_decrypt:                        Cipher functions.    (line 279)
-* arctwo_encrypt:                        Cipher functions.    (line 272)
-* arctwo_set_key:                        Cipher functions.    (line 256)
-* arctwo_set_key_ekb:                    Cipher functions.    (line 254)
-* arctwo_set_key_gutmann:                Cipher functions.    (line 258)
+* AES:                                   AES.                 (line   6)
+* aes128_decrypt:                        AES.                 (line  86)
+* aes128_encrypt:                        AES.                 (line  73)
+* aes128_invert_key:                     AES.                 (line  56)
+* aes128_set_decrypt_key:                AES.                 (line  40)
+* aes128_set_encrypt_key:                AES.                 (line  38)
+* aes192_decrypt:                        AES.                 (line  88)
+* aes192_encrypt:                        AES.                 (line  75)
+* aes192_invert_key:                     AES.                 (line  58)
+* aes192_set_decrypt_key:                AES.                 (line  44)
+* aes192_set_encrypt_key:                AES.                 (line  42)
+* aes256_decrypt:                        AES.                 (line  90)
+* aes256_encrypt:                        AES.                 (line  77)
+* aes256_invert_key:                     AES.                 (line  60)
+* aes256_set_decrypt_key:                AES.                 (line  48)
+* aes256_set_encrypt_key:                AES.                 (line  46)
+* aes_decrypt:                           AES.                 (line  92)
+* aes_encrypt:                           AES.                 (line  79)
+* aes_invert_key:                        AES.                 (line  62)
+* aes_set_decrypt_key:                   AES.                 (line  52)
+* aes_set_encrypt_key:                   AES.                 (line  50)
+* API compatibility:                     Compatibility.       (line   6)
+* Arcfour:                               Arcfour.             (line   6)
+* arcfour_crypt:                         Arcfour.             (line  51)
+* arcfour_set_key:                       Arcfour.             (line  46)
+* Arctwo:                                Arctwo.              (line   6)
+* arctwo_decrypt:                        Arctwo.              (line  60)
+* arctwo_encrypt:                        Arctwo.              (line  53)
+* arctwo_set_key:                        Arctwo.              (line  37)
+* arctwo_set_key_ekb:                    Arctwo.              (line  35)
+* arctwo_set_key_gutmann:                Arctwo.              (line  39)
 * Authenticated encryption:              Authenticated encryption.
                                                               (line   6)
 * base16_decode_final:                   ASCII encoding.      (line 143)
@@ -5236,36 +6149,46 @@ Function and Concept Index
 * BASE64_ENCODE_LENGTH:                  ASCII encoding.      (line  51)
 * base64_encode_single:                  ASCII encoding.      (line  47)
 * base64_encode_update:                  ASCII encoding.      (line  55)
+* Binary compatibility:                  Compatibility.       (line   6)
 * Block Cipher:                          Cipher functions.    (line  12)
-* blowfish_decrypt:                      Cipher functions.    (line 321)
-* blowfish_encrypt:                      Cipher functions.    (line 314)
-* blowfish_set_key:                      Cipher functions.    (line 304)
-* camellia128_crypt:                     Cipher functions.    (line 402)
-* camellia128_invert_key:                Cipher functions.    (line 388)
-* camellia128_set_decrypt_key:           Cipher functions.    (line 372)
-* camellia128_set_encrypt_key:           Cipher functions.    (line 370)
-* camellia192_crypt:                     Cipher functions.    (line 404)
-* camellia192_invert_key:                Cipher functions.    (line 390)
-* camellia192_set_decrypt_key:           Cipher functions.    (line 376)
-* camellia192_set_encrypt_key:           Cipher functions.    (line 374)
-* camellia256_crypt:                     Cipher functions.    (line 406)
-* camellia256_invert_key:                Cipher functions.    (line 392)
-* camellia256_set_decrypt_key:           Cipher functions.    (line 380)
-* camellia256_set_encrypt_key:           Cipher functions.    (line 378)
-* camellia_crypt:                        Cipher functions.    (line 408)
-* camellia_invert_key:                   Cipher functions.    (line 394)
-* camellia_set_decrypt_key:              Cipher functions.    (line 384)
-* camellia_set_encrypt_key:              Cipher functions.    (line 382)
-* cast128_decrypt:                       Cipher functions.    (line 448)
-* cast128_encrypt:                       Cipher functions.    (line 441)
-* cast128_set_key:                       Cipher functions.    (line 436)
+* Blowfish:                              Blowfish.            (line   6)
+* blowfish_bcrypt_hash:                  Blowfish.            (line  45)
+* blowfish_bcrypt_verify:                Blowfish.            (line  85)
+* blowfish_decrypt:                      Blowfish.            (line  41)
+* blowfish_encrypt:                      Blowfish.            (line  34)
+* blowfish_set_key:                      Blowfish.            (line  24)
+* Camellia:                              Camellia.            (line   6)
+* camellia128_crypt:                     Camellia.            (line  80)
+* camellia128_invert_key:                Camellia.            (line  66)
+* camellia128_set_decrypt_key:           Camellia.            (line  50)
+* camellia128_set_encrypt_key:           Camellia.            (line  48)
+* camellia192_crypt:                     Camellia.            (line  82)
+* camellia192_invert_key:                Camellia.            (line  68)
+* camellia192_set_decrypt_key:           Camellia.            (line  54)
+* camellia192_set_encrypt_key:           Camellia.            (line  52)
+* camellia256_crypt:                     Camellia.            (line  84)
+* camellia256_invert_key:                Camellia.            (line  70)
+* camellia256_set_decrypt_key:           Camellia.            (line  58)
+* camellia256_set_encrypt_key:           Camellia.            (line  56)
+* camellia_crypt:                        Camellia.            (line  86)
+* camellia_invert_key:                   Camellia.            (line  72)
+* camellia_set_decrypt_key:              Camellia.            (line  62)
+* camellia_set_encrypt_key:              Camellia.            (line  60)
+* CAST:                                  CAST128.             (line   6)
+* cast128_decrypt:                       CAST128.             (line  41)
+* cast128_encrypt:                       CAST128.             (line  34)
+* cast128_set_key:                       CAST128.             (line  29)
+* cast5_set_key:                         CAST128.             (line  45)
 * CBC Mode:                              CBC.                 (line   6)
-* CBC_CTX:                               CBC.                 (line  51)
-* cbc_decrypt:                           CBC.                 (line  34)
-* CBC_DECRYPT:                           CBC.                 (line  72)
-* cbc_encrypt:                           CBC.                 (line  31)
-* CBC_ENCRYPT:                           CBC.                 (line  71)
-* CBC_SET_IV:                            CBC.                 (line  66)
+* cbc_aes128_encrypt:                    CBC.                 (line 103)
+* cbc_aes192_encrypt:                    CBC.                 (line 105)
+* cbc_aes256_encrypt:                    CBC.                 (line 107)
+* CBC_CTX:                               CBC.                 (line  55)
+* cbc_decrypt:                           CBC.                 (line  35)
+* CBC_DECRYPT:                           CBC.                 (line  76)
+* cbc_encrypt:                           CBC.                 (line  32)
+* CBC_ENCRYPT:                           CBC.                 (line  75)
+* CBC_SET_IV:                            CBC.                 (line  70)
 * CCM Mode:                              CCM.                 (line   6)
 * ccm_aes128_decrypt:                    CCM.                 (line 211)
 * ccm_aes128_decrypt_message:            CCM.                 (line 242)
@@ -5299,25 +6222,50 @@ Function and Concept Index
 * CCM_MAX_MSG_SIZE:                      CCM.                 (line  76)
 * ccm_set_nonce:                         CCM.                 (line  80)
 * ccm_update:                            CCM.                 (line  86)
-* CFB Mode:                              CFB.                 (line   6)
-* CFB_CTX:                               CFB.                 (line  50)
-* cfb_decrypt:                           CFB.                 (line  33)
-* CFB_DECRYPT:                           CFB.                 (line  69)
-* cfb_encrypt:                           CFB.                 (line  30)
-* CFB_ENCRYPT:                           CFB.                 (line  62)
-* CFB_SET_IV(CTX,:                       CFB.                 (line  57)
-* chacha_crypt:                          Cipher functions.    (line 482)
-* chacha_poly1305_decrypt:               ChaCha-Poly1305.     (line  68)
-* chacha_poly1305_digest:                ChaCha-Poly1305.     (line  74)
-* chacha_poly1305_encrypt:               ChaCha-Poly1305.     (line  66)
-* chacha_poly1305_set_key:               ChaCha-Poly1305.     (line  53)
-* chacha_poly1305_set_nonce:             ChaCha-Poly1305.     (line  58)
-* chacha_poly1305_update:                ChaCha-Poly1305.     (line  62)
-* chacha_set_key:                        Cipher functions.    (line 470)
-* chacha_set_nonce:                      Cipher functions.    (line 476)
+* CFB Modes:                             CFB and CFB8.        (line   6)
+* CFB8 Mode:                             CFB and CFB8.        (line   6)
+* CFB8_CTX:                              CFB and CFB8.        (line 112)
+* cfb8_decrypt:                          CFB and CFB8.        (line  73)
+* CFB8_DECRYPT:                          CFB and CFB8.        (line 131)
+* cfb8_encrypt:                          CFB and CFB8.        (line  70)
+* CFB8_ENCRYPT:                          CFB and CFB8.        (line 124)
+* CFB8_SET_IV:                           CFB and CFB8.        (line 119)
+* CFB_CTX:                               CFB and CFB8.        (line  86)
+* cfb_decrypt:                           CFB and CFB8.        (line  55)
+* CFB_DECRYPT:                           CFB and CFB8.        (line 105)
+* cfb_encrypt:                           CFB and CFB8.        (line  52)
+* CFB_ENCRYPT:                           CFB and CFB8.        (line  98)
+* CFB_SET_IV(CTX,:                       CFB and CFB8.        (line  93)
+* ChaCha:                                ChaCha.              (line   6)
+* chacha_crypt:                          ChaCha.              (line  44)
+* chacha_crypt32:                        ChaCha.              (line  76)
+* chacha_poly1305_decrypt:               ChaCha-Poly1305.     (line  63)
+* chacha_poly1305_digest:                ChaCha-Poly1305.     (line  69)
+* chacha_poly1305_encrypt:               ChaCha-Poly1305.     (line  61)
+* chacha_poly1305_set_key:               ChaCha-Poly1305.     (line  48)
+* chacha_poly1305_set_nonce:             ChaCha-Poly1305.     (line  53)
+* chacha_poly1305_update:                ChaCha-Poly1305.     (line  57)
+* chacha_set_counter:                    ChaCha.              (line  36)
+* chacha_set_counter32:                  ChaCha.              (line  70)
+* chacha_set_key:                        ChaCha.              (line  24)
+* chacha_set_nonce:                      ChaCha.              (line  30)
+* chacha_set_nonce96:                    ChaCha.              (line  65)
 * Cipher:                                Cipher functions.    (line   6)
 * Cipher Block Chaining:                 CBC.                 (line   6)
-* Cipher Feedback Mode:                  CFB.                 (line   6)
+* Cipher Feedback 8-bit Mode:            CFB and CFB8.        (line   6)
+* Cipher Feedback Mode:                  CFB and CFB8.        (line   6)
+* CMAC:                                  CMAC.                (line   6)
+* CMAC-128:                              CMAC.                (line   6)
+* CMAC-64:                               CMAC.                (line   6)
+* cmac_aes128_digest:                    CMAC.                (line  33)
+* cmac_aes128_set_key:                   CMAC.                (line  25)
+* cmac_aes128_update:                    CMAC.                (line  29)
+* cmac_aes256_digest:                    CMAC.                (line  49)
+* cmac_aes256_set_key:                   CMAC.                (line  41)
+* cmac_aes256_update:                    CMAC.                (line  45)
+* cmac_des3_digest:                      CMAC.                (line  70)
+* cmac_des3_set_key:                     CMAC.                (line  62)
+* cmac_des3_update:                      CMAC.                (line  66)
 * Collision-resistant:                   Hash functions.      (line  18)
 * Conditional entropy:                   Randomness.          (line  51)
 * Counter Mode:                          CTR.                 (line   6)
@@ -5327,38 +6275,53 @@ Function and Concept Index
 * CTR_CRYPT:                             CTR.                 (line  60)
 * CTR_CTX:                               CTR.                 (line  48)
 * CTR_SET_COUNTER:                       CTR.                 (line  55)
-* Curve 25519:                           Curve 25519.         (line   6)
-* curve25519_mul:                        Curve 25519.         (line  60)
-* curve25519_mul_g:                      Curve 25519.         (line  51)
-* des3_decrypt:                          Cipher functions.    (line 606)
-* des3_encrypt:                          Cipher functions.    (line 599)
-* des3_set_key:                          Cipher functions.    (line 588)
-* des_check_parity:                      Cipher functions.    (line 533)
-* des_decrypt:                           Cipher functions.    (line 529)
-* des_encrypt:                           Cipher functions.    (line 522)
-* des_fix_parity:                        Cipher functions.    (line 537)
-* des_set_key:                           Cipher functions.    (line 515)
-* dsa_compat_generate_keypair:           DSA.                 (line 300)
-* dsa_generate_keypair:                  DSA.                 (line 198)
+* Curve 25519:                           Curve 25519 and Curve 448.
+                                                              (line   6)
+* Curve 448:                             Curve 25519 and Curve 448.
+                                                              (line   6)
+* curve25519_mul:                        Curve 25519 and Curve 448.
+                                                              (line  60)
+* curve25519_mul_g:                      Curve 25519 and Curve 448.
+                                                              (line  51)
+* curve448_mul:                          Curve 25519 and Curve 448.
+                                                              (line  91)
+* curve448_mul_g:                        Curve 25519 and Curve 448.
+                                                              (line  82)
+* DES:                                   DES.                 (line   6)
+* DES3:                                  DES3.                (line   6)
+* des3_decrypt:                          DES3.                (line  65)
+* des3_encrypt:                          DES3.                (line  58)
+* des3_set_key:                          DES3.                (line  47)
+* des_check_parity:                      DES.                 (line  47)
+* des_decrypt:                           DES.                 (line  43)
+* des_encrypt:                           DES.                 (line  36)
+* des_fix_parity:                        DES.                 (line  51)
+* des_set_key:                           DES.                 (line  29)
+* dsa_compat_generate_keypair:           DSA.                 (line 301)
+* dsa_generate_keypair:                  DSA.                 (line 199)
 * dsa_generate_params:                   DSA.                 (line 131)
+* dsa_params:                            DSA.                 (line 122)
 * dsa_params_clear:                      DSA.                 (line 128)
 * dsa_params_init:                       DSA.                 (line 125)
-* dsa_private_key_clear:                 DSA.                 (line 244)
-* dsa_private_key_init:                  DSA.                 (line 237)
-* dsa_public_key_clear:                  DSA.                 (line 243)
-* dsa_public_key_init:                   DSA.                 (line 236)
-* dsa_sha1_sign:                         DSA.                 (line 257)
-* dsa_sha1_sign_digest:                  DSA.                 (line 261)
-* dsa_sha1_verify:                       DSA.                 (line 283)
-* dsa_sha1_verify_digest:                DSA.                 (line 285)
-* dsa_sha256_sign:                       DSA.                 (line 265)
-* dsa_sha256_sign_digest:                DSA.                 (line 269)
-* dsa_sha256_verify:                     DSA.                 (line 288)
-* dsa_sha256_verify_digest:              DSA.                 (line 291)
-* dsa_sign:                              DSA.                 (line 177)
-* dsa_signature_clear:                   DSA.                 (line 168)
-* dsa_signature_init:                    DSA.                 (line 167)
-* dsa_verify:                            DSA.                 (line 189)
+* dsa_private_key:                       DSA.                 (line 232)
+* dsa_private_key_clear:                 DSA.                 (line 245)
+* dsa_private_key_init:                  DSA.                 (line 238)
+* dsa_public_key:                        DSA.                 (line 229)
+* dsa_public_key_clear:                  DSA.                 (line 244)
+* dsa_public_key_init:                   DSA.                 (line 237)
+* dsa_sha1_sign:                         DSA.                 (line 258)
+* dsa_sha1_sign_digest:                  DSA.                 (line 262)
+* dsa_sha1_verify:                       DSA.                 (line 284)
+* dsa_sha1_verify_digest:                DSA.                 (line 286)
+* dsa_sha256_sign:                       DSA.                 (line 266)
+* dsa_sha256_sign_digest:                DSA.                 (line 270)
+* dsa_sha256_verify:                     DSA.                 (line 289)
+* dsa_sha256_verify_digest:              DSA.                 (line 292)
+* dsa_sign:                              DSA.                 (line 178)
+* dsa_signature:                         DSA.                 (line 165)
+* dsa_signature_clear:                   DSA.                 (line 169)
+* dsa_signature_init:                    DSA.                 (line 168)
+* dsa_verify:                            DSA.                 (line 190)
 * eax_aes128_decrypt:                    EAX.                 (line 136)
 * eax_aes128_digest:                     EAX.                 (line 142)
 * eax_aes128_encrypt:                    EAX.                 (line 134)
@@ -5389,10 +6352,20 @@ Function and Concept Index
 * ecdsa_generate_keypair:                ECDSA.               (line  93)
 * ecdsa_sign:                            ECDSA.               (line  75)
 * ecdsa_verify:                          ECDSA.               (line  84)
-* ed25519_sha512_public_key:             Curve 25519.         (line 100)
-* ed25519_sha512_sign:                   Curve 25519.         (line 105)
-* ed25519_sha512_verify:                 Curve 25519.         (line 110)
-* eddsa:                                 Curve 25519.         (line  73)
+* ed25519_sha512_public_key:             Curve 25519 and Curve 448.
+                                                              (line 131)
+* ed25519_sha512_sign:                   Curve 25519 and Curve 448.
+                                                              (line 136)
+* ed25519_sha512_verify:                 Curve 25519 and Curve 448.
+                                                              (line 141)
+* ed448_shake256_public_key:             Curve 25519 and Curve 448.
+                                                              (line 155)
+* ed448_shake256_sign:                   Curve 25519 and Curve 448.
+                                                              (line 160)
+* ed448_shake256_verify:                 Curve 25519 and Curve 448.
+                                                              (line 165)
+* eddsa:                                 Curve 25519 and Curve 448.
+                                                              (line 104)
 * Entropy:                               Randomness.          (line  51)
 * Galois Counter Mode:                   GCM.                 (line   6)
 * GCM:                                   GCM.                 (line   6)
@@ -5447,12 +6420,24 @@ Function and Concept Index
 * GCM_SET_KEY:                           GCM.                 (line 111)
 * gcm_update:                            GCM.                 (line  55)
 * GCM_UPDATE:                            GCM.                 (line 120)
+* GOST DSA:                              GOSTDSA.             (line   6)
+* GOST hash:                             Legacy hash functions.
+                                                              (line 189)
+* gostdsa_sign:                          GOSTDSA.             (line  30)
+* gostdsa_verify:                        GOSTDSA.             (line  39)
+* gostdsa_vko:                           GOSTDSA.             (line  68)
+* gosthash94cp_digest:                   Legacy hash functions.
+                                                              (line 239)
+* gosthash94cp_init:                     Legacy hash functions.
+                                                              (line 232)
+* gosthash94cp_update:                   Legacy hash functions.
+                                                              (line 235)
 * gosthash94_digest:                     Legacy hash functions.
-                                                              (line 209)
+                                                              (line 214)
 * gosthash94_init:                       Legacy hash functions.
-                                                              (line 202)
+                                                              (line 207)
 * gosthash94_update:                     Legacy hash functions.
-                                                              (line 205)
+                                                              (line 210)
 * Hash function:                         Hash functions.      (line   6)
 * HKDF:                                  Key derivation functions.
                                                               (line  16)
@@ -5464,23 +6449,26 @@ Function and Concept Index
 * HMAC_CTX:                              HMAC.                (line  58)
 * hmac_digest:                           HMAC.                (line  44)
 * HMAC_DIGEST:                           HMAC.                (line  80)
-* hmac_md5_digest:                       HMAC.                (line 109)
-* hmac_md5_set_key:                      HMAC.                (line 101)
-* hmac_md5_update:                       HMAC.                (line 105)
-* hmac_ripemd160_digest:                 HMAC.                (line 131)
-* hmac_ripemd160_set_key:                HMAC.                (line 123)
-* hmac_ripemd160_update:                 HMAC.                (line 127)
+* hmac_md5_digest:                       HMAC.                (line 106)
+* hmac_md5_set_key:                      HMAC.                (line  98)
+* hmac_md5_update:                       HMAC.                (line 102)
+* hmac_ripemd160_digest:                 HMAC.                (line 128)
+* hmac_ripemd160_set_key:                HMAC.                (line 120)
+* hmac_ripemd160_update:                 HMAC.                (line 124)
 * hmac_set_key:                          HMAC.                (line  29)
 * HMAC_SET_KEY:                          HMAC.                (line  74)
-* hmac_sha1_digest:                      HMAC.                (line 153)
-* hmac_sha1_set_key:                     HMAC.                (line 145)
-* hmac_sha1_update:                      HMAC.                (line 149)
-* hmac_sha256_digest:                    HMAC.                (line 175)
-* hmac_sha256_set_key:                   HMAC.                (line 167)
-* hmac_sha256_update:                    HMAC.                (line 171)
-* hmac_sha512_digest:                    HMAC.                (line 197)
-* hmac_sha512_set_key:                   HMAC.                (line 189)
-* hmac_sha512_update:                    HMAC.                (line 193)
+* hmac_sha1_digest:                      HMAC.                (line 150)
+* hmac_sha1_set_key:                     HMAC.                (line 142)
+* hmac_sha1_update:                      HMAC.                (line 146)
+* hmac_sha256_digest:                    HMAC.                (line 172)
+* hmac_sha256_set_key:                   HMAC.                (line 164)
+* hmac_sha256_update:                    HMAC.                (line 168)
+* hmac_sha512_digest:                    HMAC.                (line 194)
+* hmac_sha512_set_key:                   HMAC.                (line 186)
+* hmac_sha512_update:                    HMAC.                (line 190)
+* hmac_sm3_digest:                       HMAC.                (line 216)
+* hmac_sm3_set_key:                      HMAC.                (line 208)
+* hmac_sm3_update:                       HMAC.                (line 212)
 * hmac_update:                           HMAC.                (line  37)
 * KDF:                                   Key derivation functions.
                                                               (line  58)
@@ -5519,23 +6507,23 @@ Function and Concept Index
 * nettle_aead:                           nettle_aead abstraction.
                                                               (line   6)
 * nettle_aeads:                          nettle_aead abstraction.
-                                                              (line   6)
-* nettle_aeads <1>:                      nettle_aead abstraction.
                                                               (line  33)
-* nettle_cipher:                         Cipher functions.    (line 774)
-* nettle_ciphers:                        Cipher functions.    (line 774)
-* nettle_ciphers <1>:                    Cipher functions.    (line 821)
+* nettle_cipher:                         nettle_cipher abstraction.
+                                                              (line   6)
+* nettle_ciphers:                        nettle_cipher abstraction.
+                                                              (line  53)
 * nettle_get_aeads:                      nettle_aead abstraction.
-                                                              (line   6)
-* nettle_get_ciphers:                    Cipher functions.    (line 774)
+                                                              (line  28)
+* nettle_get_ciphers:                    nettle_cipher abstraction.
+                                                              (line  48)
+* nettle_get_gost_gc256b(void):          GOSTDSA.             (line  51)
+* nettle_get_gost_gc512a(void):          GOSTDSA.             (line  57)
 * nettle_get_hashes:                     nettle_hash abstraction.
-                                                              (line   6)
+                                                              (line  35)
 * nettle_hash:                           nettle_hash abstraction.
                                                               (line   6)
 * nettle_hashes:                         nettle_hash abstraction.
-                                                              (line   6)
-* nettle_hashes <1>:                     nettle_hash abstraction.
-                                                              (line  38)
+                                                              (line  40)
 * One-way:                               Hash functions.      (line  14)
 * One-way function:                      Public-key algorithms.
                                                               (line  18)
@@ -5544,13 +6532,17 @@ Function and Concept Index
 * PBKDF:                                 Key derivation functions.
                                                               (line  58)
 * pbkdf2:                                Key derivation functions.
-                                                              (line  67)
+                                                              (line  68)
 * PBKDF2:                                Key derivation functions.
-                                                              (line  83)
+                                                              (line  84)
 * pbkdf2_hmac_sha1:                      Key derivation functions.
-                                                              (line 102)
+                                                              (line 103)
 * pbkdf2_hmac_sha256:                    Key derivation functions.
-                                                              (line 113)
+                                                              (line 114)
+* pbkdf2_hmac_sha384:                    Key derivation functions.
+                                                              (line 126)
+* pbkdf2_hmac_sha512:                    Key derivation functions.
+                                                              (line 138)
 * PKCS #5:                               Key derivation functions.
                                                               (line  58)
 * poly1305_aes_digest:                   Poly1305.            (line  56)
@@ -5560,6 +6552,8 @@ Function and Concept Index
 * Public Key Cryptography:               Public-key algorithms.
                                                               (line  18)
 * Randomness:                            Randomness.          (line   6)
+* RC2:                                   Arctwo.              (line   6)
+* RC4:                                   Arcfour.             (line   6)
 * ripemd160_digest:                      Legacy hash functions.
                                                               (line 143)
 * ripemd160_init:                        Legacy hash functions.
@@ -5581,6 +6575,7 @@ Function and Concept Index
 * rsa_pkcs1_sign(const:                  RSA.                 (line 234)
 * rsa_pkcs1_sign_tr(const:               RSA.                 (line 194)
 * rsa_pkcs1_verify(const:                RSA.                 (line 269)
+* rsa_private_key:                       RSA.                 (line  86)
 * rsa_private_key_clear:                 RSA.                 (line 104)
 * rsa_private_key_init:                  RSA.                 (line  97)
 * rsa_private_key_prepare:               RSA.                 (line 117)
@@ -5590,6 +6585,7 @@ Function and Concept Index
 * rsa_pss_sha384_verify_digest:          RSA.                 (line 316)
 * rsa_pss_sha512_sign_digest_tr(const:   RSA.                 (line 299)
 * rsa_pss_sha512_verify_digest:          RSA.                 (line 319)
+* rsa_public_key:                        RSA.                 (line  82)
 * rsa_public_key_clear:                  RSA.                 (line 103)
 * rsa_public_key_init:                   RSA.                 (line  96)
 * rsa_public_key_prepare:                RSA.                 (line 116)
@@ -5611,15 +6607,17 @@ Function and Concept Index
 * rsa_sha512_sign_tr(const:              RSA.                 (line 158)
 * rsa_sha512_verify:                     RSA.                 (line 250)
 * rsa_sha512_verify_digest:              RSA.                 (line 262)
-* salsa20r12_crypt:                      Cipher functions.    (line 691)
-* salsa20_128_set_key:                   Cipher functions.    (line 656)
-* salsa20_256_set_key:                   Cipher functions.    (line 658)
-* salsa20_crypt:                         Cipher functions.    (line 676)
-* salsa20_set_key:                       Cipher functions.    (line 660)
-* salsa20_set_nonce:                     Cipher functions.    (line 670)
-* serpent_decrypt:                       Cipher functions.    (line 731)
-* serpent_encrypt:                       Cipher functions.    (line 724)
-* serpent_set_key:                       Cipher functions.    (line 719)
+* Salsa20:                               Salsa20.             (line   6)
+* salsa20r12_crypt:                      Salsa20.             (line  84)
+* salsa20_128_set_key:                   Salsa20.             (line  49)
+* salsa20_256_set_key:                   Salsa20.             (line  51)
+* salsa20_crypt:                         Salsa20.             (line  69)
+* salsa20_set_key:                       Salsa20.             (line  53)
+* salsa20_set_nonce:                     Salsa20.             (line  63)
+* Serpent:                               Serpent.             (line   6)
+* serpent_decrypt:                       Serpent.             (line  38)
+* serpent_encrypt:                       Serpent.             (line  31)
+* serpent_set_key:                       Serpent.             (line  26)
 * sha1_digest:                           Legacy hash functions.
                                                               (line 177)
 * sha1_init:                             Legacy hash functions.
@@ -5656,6 +6654,8 @@ Function and Concept Index
                                                               (line 244)
 * sha3_256_init:                         Recommended hash functions.
                                                               (line 237)
+* sha3_256_shake:                        Recommended hash functions.
+                                                              (line 330)
 * sha3_256_update:                       Recommended hash functions.
                                                               (line 240)
 * sha3_384_digest:                       Recommended hash functions.
@@ -5688,17 +6688,148 @@ Function and Concept Index
                                                               (line  96)
 * sha512_update:                         Recommended hash functions.
                                                               (line  99)
+* SHAKE:                                 Recommended hash functions.
+                                                              (line 318)
 * Side-channel attack:                   Side-channel silence.
                                                               (line   6)
+* SIV mode:                              SIV-CMAC.            (line   6)
+* SIV-CMAC mode:                         SIV-CMAC.            (line   6)
+* siv_cmac_aes128_decrypt_message:       SIV-CMAC.            (line  83)
+* siv_cmac_aes128_encrypt_message:       SIV-CMAC.            (line  70)
+* siv_cmac_aes128_set_key:               SIV-CMAC.            (line  62)
+* siv_cmac_aes256_decrypt_message:       SIV-CMAC.            (line  87)
+* siv_cmac_aes256_encrypt_message:       SIV-CMAC.            (line  74)
+* siv_cmac_aes256_set_key:               SIV-CMAC.            (line  64)
+* sm3_digest:                            Miscellaneous hash functions.
+                                                              (line 107)
+* sm3_init:                              Miscellaneous hash functions.
+                                                              (line 100)
+* sm3_update:                            Miscellaneous hash functions.
+                                                              (line 103)
 * Stream Cipher:                         Cipher functions.    (line  12)
-* struct:                                nettle_hash abstraction.
-                                                              (line  33)
-* struct <1>:                            Cipher functions.    (line 816)
-* struct <2>:                            nettle_aead abstraction.
-                                                              (line  28)
-* twofish_decrypt:                       Cipher functions.    (line 767)
-* twofish_encrypt:                       Cipher functions.    (line 760)
-* twofish_set_key:                       Cipher functions.    (line 755)
+* streebog256_digest:                    Miscellaneous hash functions.
+                                                              (line  62)
+* streebog256_init:                      Miscellaneous hash functions.
+                                                              (line  55)
+* streebog256_update:                    Miscellaneous hash functions.
+                                                              (line  58)
+* streebog512_digest:                    Miscellaneous hash functions.
+                                                              (line  29)
+* streebog512_init:                      Miscellaneous hash functions.
+                                                              (line  22)
+* streebog512_update:                    Miscellaneous hash functions.
+                                                              (line  25)
+* struct aes128_ctx:                     AES.                 (line  19)
+* struct aes192_ctx:                     AES.                 (line  20)
+* struct aes256_ctx:                     AES.                 (line  21)
+* struct aes_ctx:                        AES.                 (line  23)
+* struct arcfour_ctx:                    Arcfour.             (line  35)
+* struct arctwo_ctx:                     Arctwo.              (line  23)
+* struct base16_decode_ctx:              ASCII encoding.      (line 119)
+* struct base64_decode_ctx:              ASCII encoding.      (line  72)
+* struct base64_encode_ctx:              ASCII encoding.      (line  38)
+* struct blowfish_ctx:                   Blowfish.            (line  10)
+* struct camellia128_ctx:                Camellia.            (line  27)
+* struct camellia192_ctx:                Camellia.            (line  28)
+* struct camellia256_ctx:                Camellia.            (line  29)
+* struct camellia_ctx:                   Camellia.            (line  33)
+* struct cast128_ctx:                    CAST128.             (line  14)
+* struct ccm_aes128_ctx:                 CCM.                 (line 162)
+* struct ccm_aes192_ctx:                 CCM.                 (line 166)
+* struct ccm_aes256_ctx:                 CCM.                 (line 170)
+* struct ccm_ctx:                        CCM.                 (line  62)
+* struct chacha_ctx:                     ChaCha.              (line  10)
+* struct chacha_poly1305_ctx:            ChaCha-Poly1305.     (line  46)
+* struct cmac_aes128_ctx:                CMAC.                (line  19)
+* struct cmac_aes256_ctx:                CMAC.                (line  20)
+* struct cmac_des3_ctx:                  CMAC.                (line  57)
+* struct des3_ctx:                       DES3.                (line  39)
+* struct des_ctx:                        DES.                 (line  21)
+* struct eax_aes128_ctx:                 EAX.                 (line 117)
+* struct eax_ctx:                        EAX.                 (line  27)
+* struct eax_key:                        EAX.                 (line  23)
+* struct ecc_point:                      ECDSA.               (line  26)
+* struct ecc_scalar:                     ECDSA.               (line  52)
+* struct gcm_aes128_ctx:                 GCM.                 (line 140)
+* struct gcm_aes192_ctx:                 GCM.                 (line 141)
+* struct gcm_aes256_ctx:                 GCM.                 (line 142)
+* struct gcm_aes_ctx:                    GCM.                 (line 145)
+* struct gcm_camellia128_ctx:            GCM.                 (line 224)
+* struct gcm_camellia256_ctx:            GCM.                 (line 225)
+* struct gcm_ctx:                        GCM.                 (line  32)
+* struct gcm_key:                        GCM.                 (line  29)
+* struct gosthash94cp_ctx:               Legacy hash functions.
+                                                              (line 224)
+* struct gosthash94_ctx:                 Legacy hash functions.
+                                                              (line 199)
+* struct hmac_md5_ctx:                   HMAC.                (line  96)
+* struct hmac_ripemd160_ctx:             HMAC.                (line 118)
+* struct hmac_sha1_ctx:                  HMAC.                (line 140)
+* struct hmac_sha256_ctx:                HMAC.                (line 162)
+* struct hmac_sha512_ctx:                HMAC.                (line 184)
+* struct hmac_sm3_ctx:                   HMAC.                (line 206)
+* struct md2_ctx:                        Legacy hash functions.
+                                                              (line  62)
+* struct md4_ctx:                        Legacy hash functions.
+                                                              (line  95)
+* struct md5_ctx:                        Legacy hash functions.
+                                                              (line  23)
+* struct nettle_aead:                    nettle_aead abstraction.
+                                                              (line   9)
+* struct nettle_cipher:                  nettle_cipher abstraction.
+                                                              (line  11)
+* struct nettle_hash:                    nettle_hash abstraction.
+                                                              (line  10)
+* struct poly1305_aes_ctx:               Poly1305.            (line  40)
+* struct ripemd160_ctx:                  Legacy hash functions.
+                                                              (line 128)
+* struct salsa20_ctx:                    Salsa20.             (line  34)
+* struct serpent_ctx:                    Serpent.             (line  12)
+* struct sha1_ctx:                       Legacy hash functions.
+                                                              (line 161)
+* struct sha224_ctx:                     Recommended hash functions.
+                                                              (line  52)
+* struct sha256_ctx:                     Recommended hash functions.
+                                                              (line  16)
+* struct sha384_ctx:                     Recommended hash functions.
+                                                              (line 124)
+* struct sha3_224_ctx:                   Recommended hash functions.
+                                                              (line 197)
+* struct sha3_256_ctx:                   Recommended hash functions.
+                                                              (line 229)
+* struct sha3_384_ctx:                   Recommended hash functions.
+                                                              (line 260)
+* struct sha3_512_ctx:                   Recommended hash functions.
+                                                              (line 291)
+* struct sha512_224_ctx:                 Recommended hash functions.
+                                                              (line 122)
+* struct sha512_256_ctx:                 Recommended hash functions.
+                                                              (line 123)
+* struct sha512_ctx:                     Recommended hash functions.
+                                                              (line  87)
+* struct siv_cmac_aes128_ctx:            SIV-CMAC.            (line  54)
+* struct siv_cmac_aes256_ctx:            SIV-CMAC.            (line  58)
+* struct sm3_ctx:                        Miscellaneous hash functions.
+                                                              (line  91)
+* struct streebog256_ctx:                Miscellaneous hash functions.
+                                                              (line  46)
+* struct streebog512_ctx:                Miscellaneous hash functions.
+                                                              (line  13)
+* struct twofish_ctx:                    Twofish.             (line   9)
+* struct umac128_ctx:                    UMAC.                (line  50)
+* struct umac32_ctx:                     UMAC.                (line  47)
+* struct umac64_ctx:                     UMAC.                (line  48)
+* struct umac96_ctx:                     UMAC.                (line  49)
+* struct xts_aes128_key:                 XTS.                 (line 112)
+* struct xts_aes256_key:                 XTS.                 (line 115)
+* struct yarrow256_ctx:                  Randomness.          (line 215)
+* struct yarrow_key_event_ctx:           Randomness.          (line 282)
+* struct yarrow_source:                  Randomness.          (line 217)
+* Triple-DES:                            DES3.                (line   6)
+* Twofish:                               Twofish.             (line   6)
+* twofish_decrypt:                       Twofish.             (line  35)
+* twofish_encrypt:                       Twofish.             (line  28)
+* twofish_set_key:                       Twofish.             (line  23)
 * UMAC:                                  UMAC.                (line   6)
 * umac128_digest:                        UMAC.                (line 113)
 * umac128_set_key:                       UMAC.                (line  76)
@@ -5716,6 +6847,19 @@ Function and Concept Index
 * umac96_set_key:                        UMAC.                (line  74)
 * umac96_set_nonce:                      UMAC.                (line  85)
 * umac96_update:                         UMAC.                (line 100)
+* XEX-based tweaked-codebook mode with ciphertext stealing: XTS.
+                                                              (line   6)
+* XTS Mode:                              XTS.                 (line   6)
+* xts_aes128_decrypt_message(struct:     XTS.                 (line 138)
+* xts_aes128_encrypt_message(struct:     XTS.                 (line 132)
+* xts_aes128_set_decrypt_key:            XTS.                 (line 122)
+* xts_aes128_set_encrypt_key:            XTS.                 (line 118)
+* xts_aes256_decrypt_message(struct:     XTS.                 (line 141)
+* xts_aes256_encrypt_message(struct:     XTS.                 (line 135)
+* xts_aes256_set_decrypt_key:            XTS.                 (line 124)
+* xts_aes256_set_encrypt_key:            XTS.                 (line 120)
+* xts_decrypt_message:                   XTS.                 (line  83)
+* xts_encrypt_message:                   XTS.                 (line  80)
 * yarrow256_fast_reseed:                 Randomness.          (line 274)
 * yarrow256_init:                        Randomness.          (line 223)
 * yarrow256_is_seeded:                   Randomness.          (line 264)
@@ -5731,48 +6875,68 @@ Function and Concept Index
 
 Tag Table:
 Node: Top543
-Node: Introduction2677
-Node: Copyright4256
-Node: Conventions9106
-Node: Example11260
-Node: Linking12510
-Node: Reference13371
-Node: Hash functions13919
-Node: Recommended hash functions15453
-Node: Legacy hash functions26984
-Node: nettle_hash abstraction34838
-Node: Cipher functions37000
-Node: Cipher modes72964
-Node: CBC74100
-Node: CTR77492
-Node: CFB80105
-Node: Authenticated encryption83270
-Node: EAX86623
-Node: GCM92796
-Node: CCM105633
-Node: ChaCha-Poly1305118419
-Node: nettle_aead abstraction122294
-Node: Keyed hash functions123981
-Node: HMAC125623
-Node: UMAC133643
-Node: Poly1305139518
-Node: Key derivation functions142175
-Node: Public-key algorithms148301
-Node: RSA152372
-Node: RSA-Footnotes172969
-Ref: RSA-Footnote-1173022
-Node: DSA173200
-Node: Elliptic curves188680
-Node: Side-channel silence190039
-Node: ECDSA191486
-Node: Curve 25519196234
-Node: Randomness201752
-Node: ASCII encoding217107
-Node: Miscellaneous functions223834
-Node: Compatibility functions224994
-Node: Nettle soup226342
-Node: Installation227339
-Node: Index228715
+Node: Introduction2965
+Node: Copyright4544
+Node: Conventions5371
+Node: Example7525
+Node: Linking8824
+Node: Compatibility9689
+Node: Reference13315
+Node: Hash functions13766
+Node: Recommended hash functions15315
+Node: Miscellaneous hash functions27839
+Node: Legacy hash functions32080
+Ref: GOSTHASH94CP38834
+Node: nettle_hash abstraction41264
+Node: Cipher functions43539
+Node: AES47624
+Node: Arcfour51969
+Node: Arctwo54221
+Node: Blowfish56912
+Node: Camellia61547
+Node: CAST12866113
+Node: ChaCha68052
+Node: DES71148
+Node: DES373566
+Node: Salsa2076679
+Node: Serpent80724
+Node: Twofish82241
+Node: nettle_cipher abstraction83547
+Node: Cipher modes86082
+Node: CBC87266
+Node: CTR92195
+Node: CFB and CFB894817
+Node: XTS100599
+Node: Authenticated encryption106970
+Node: EAX110262
+Node: GCM116404
+Node: CCM129242
+Node: ChaCha-Poly1305142031
+Node: SIV-CMAC145535
+Node: nettle_aead abstraction150284
+Node: Keyed hash functions151966
+Node: HMAC153617
+Node: UMAC162305
+Node: CMAC168176
+Node: Poly1305171500
+Node: Key derivation functions174158
+Node: Public-key algorithms181396
+Node: RSA185467
+Node: RSA-Footnotes206035
+Ref: RSA-Footnote-1206088
+Node: DSA206266
+Node: Elliptic curves221800
+Node: Side-channel silence223185
+Node: ECDSA224632
+Node: GOSTDSA229455
+Node: Curve 25519 and Curve 448233451
+Node: Randomness241366
+Node: ASCII encoding256722
+Node: Miscellaneous functions263449
+Node: Compatibility functions264609
+Node: Nettle soup265298
+Node: Installation266295
+Node: Index267671
 
 End Tag Table
 
