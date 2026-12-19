@@ -5559,23 +5559,27 @@ fb_wifi-clean:
 curl-7.21.7: curl-7.21.7/Makefile
 	@$(MAKE) -C $@ $(PARALLEL_BUILD) && $(MAKE) $@-stage && sed 's|/usr/lib|$(STAGEDIR)/usr/lib|g' -i $(STAGEDIR)/usr/lib/libcurl.la
 
-curl-7.21.7/Makefile: curl/configure
+curl-7.21.7/Makefile: curl/configure | zlib
 	@cd curl && $(CONFIGURE) CC=$(CC) \
 		CFLAGS="-Os -Wall -ffunction-sections -fdata-sections" \
+		CPPFLAGS="-I$(TOP)/zlib" \
 		--prefix=/usr --bindir=/usr/sbin --libdir=/usr/lib \
 		--enable-http --with-ssl=$(TOP)/openssl \
 		$(if $(RTCONFIG_IPV6),--enable-ipv6) \
 		--disable-gopher --disable-dict --disable-telnet \
 		--disable-proxy --disable-manual --disable-libcurl-option \
-		--disable-threaded-resolver \
-		LDFLAGS='$(LDFLAGS) -L$(TOP)/openssl' LIBS='-lcrypto -lssl -ldl' \
+		--disable-threaded-resolver --disable-docs \
+		--disable-ldap --disable-ldaps \
+		--without-libpsl --without-libidn2 --without-brotli --without-zstd \
+		--without-nghttp2 --without-libssh2 --without-librtmp \
+		LDFLAGS='$(LDFLAGS) -L$(TOP)/openssl -L$(TOP)/zlib' LIBS='-lcrypto -lssl -ldl' \
 		--with-ca-fallback
 
 curl-7.21.7-install: curl-7.21.7
 	@$(SEP)
-	install -D curl-7.21.7/lib/.libs/libcurl.so.4.6.0 $(INSTALLDIR)/curl-7.21.7/usr/lib/libcurl.so.4.6.0
-	$(STRIP) $(INSTALLDIR)/curl-7.21.7/usr/lib/libcurl.so.4.6.0
-	cd $(INSTALLDIR)/curl-7.21.7/usr/lib && ln -sf libcurl.so.4.6.0 libcurl.so && ln -sf libcurl.so.4.6.0 libcurl.so.4
+	install -D curl-7.21.7/lib/.libs/libcurl.so.4.8.0 $(INSTALLDIR)/curl-7.21.7/usr/lib/libcurl.so.4.8.0
+	$(STRIP) $(INSTALLDIR)/curl-7.21.7/usr/lib/libcurl.so.4.8.0
+	cd $(INSTALLDIR)/curl-7.21.7/usr/lib && ln -sf libcurl.so.4.8.0 libcurl.so && ln -sf libcurl.so.4.8.0 libcurl.so.4
 #ifeq ($(RTCONFIG_SPEEDTEST),y)
 	# for speedtest
 	install -D curl-7.21.7/src/.libs/curl $(INSTALLDIR)/curl-7.21.7/usr/sbin/curl
