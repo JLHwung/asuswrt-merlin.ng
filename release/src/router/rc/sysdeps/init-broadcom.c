@@ -36,7 +36,21 @@
 #include <linux/major.h>
 
 #ifdef RTCONFIG_BCMWL6
-#include <d11.h>
+/* phy types, PhyVersion:PhyType field (from Broadcom's d11.h, which is
+   not part of the GPL tree for this SDK) */
+#define PHY_TYPE_A              0       /* A-Phy value */
+#define PHY_TYPE_B              1       /* B-Phy value */
+#define PHY_TYPE_G              2       /* G-Phy value */
+#define PHY_TYPE_N              4       /* N-Phy value */
+#define PHY_TYPE_LP             5       /* LP-Phy value */
+#define PHY_TYPE_SSN            6       /* SSLPN-Phy value */
+#define PHY_TYPE_HT             7       /* 3x3 HTPhy value */
+#define PHY_TYPE_LCN            8       /* LCN-Phy value */
+#define PHY_TYPE_LCNXN          9       /* LCNXN-Phy value */
+#define PHY_TYPE_LCN40          10      /* LCN40-Phy value */
+#define PHY_TYPE_AC             11      /* AC-Phy value */
+#define PHY_TYPE_NULL           0xf     /* Invalid Phy value */
+
 #define WLCONF_PHYTYPE2STR(phy)	((phy) == PHY_TYPE_A ? "a" : \
 				 (phy) == PHY_TYPE_B ? "b" : \
 				 (phy) == PHY_TYPE_LP ? "l" : \
