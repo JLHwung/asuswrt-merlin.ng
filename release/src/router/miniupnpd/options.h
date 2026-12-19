@@ -1,9 +1,9 @@
-/* $Id: options.h,v 1.30 2019/05/21 08:39:44 nanard Exp $ */
+/* $Id: options.h,v 1.35 2024/03/11 23:17:56 nanard Exp $ */
 /* vim: tabstop=4 shiftwidth=4 noexpandtab
  * MiniUPnP project
- * http://miniupnp.free.fr/ or http://miniupnp.tuxfamily.org/
+ * http://miniupnp.free.fr/ or https://miniupnp.tuxfamily.org/
  * author: Ryan Wagoner
- * (c) 2006-2019 Thomas Bernard
+ * (c) 2006-2024 Thomas Bernard
  * This software is subject to the conditions detailed
  * in the LICENCE file provided within the distribution */
 
@@ -27,6 +27,7 @@ enum upnpconfigoptions {
 	UPNPLISTENING_IP,		/* listening_ip */
 #ifdef ENABLE_IPV6
 	UPNPIPV6_LISTENING_IP,		/* listening address for IPv6 */
+	UPNPIPV6_DISABLE,		/* ipv6_disable */
 #endif /* ENABLE_IPV6 */
 	UPNPPORT,				/* "port" / "http_port" */
 #ifdef ENABLE_HTTPS
@@ -56,9 +57,12 @@ enum upnpconfigoptions {
 	UPNPPCPMAXLIFETIME,		/* maximum lifetime for PCP mapping */
 	UPNPPCPALLOWTHIRDPARTY,		/* allow third-party requests */
 #ifdef USE_NETFILTER
+	UPNPTABLENAME,
+	UPNPNATTABLENAME,
 	UPNPFORWARDCHAIN,
 	UPNPNATCHAIN,
 	UPNPNATPOSTCHAIN,
+	UPNPNFFAMILYSPLIT,
 #endif
 #ifdef USE_PF
 	UPNPANCHOR,				/* anchor */
@@ -71,6 +75,15 @@ enum upnpconfigoptions {
 	UPNPSECUREMODE,			/* secure_mode */
 #ifdef ENABLE_LEASEFILE
 	UPNPLEASEFILE,			/* lease_file */
+#ifdef ENABLE_UPNPPINHOLE
+	UPNPLEASEFILE6,			/* lease_file v6 */
+#endif
+#ifdef ENABLE_AURASYNC
+	UPNPENABLEAURASYNC,
+#endif
+#ifdef ENABLE_NVGFN
+	UPNPENABLENVGFN,
+#endif
 #endif
 	UPNPMINISSDPDSOCKET,	/* minissdpdsocket */
 #ifdef IGD_V2
@@ -83,7 +96,7 @@ enum upnpconfigoptions {
  * parse and store the option file values
  * returns: 0 success, -1 failure */
 int
-readoptionsfile(const char * fname);
+readoptionsfile(const char * fname, int debug_flag);
 
 /* freeoptions()
  * frees memory allocated to option values */
