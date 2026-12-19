@@ -11,7 +11,7 @@ example
 example64
 examplesh
 libz.so.1
-libz.so.1.2.5
+libz.so.1.*
 minigzip
 minigzip64
 minigzipsh
