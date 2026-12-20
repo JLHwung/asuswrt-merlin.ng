@@ -31,10 +31,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include <avahi-common/llist.h>
 #include <avahi-common/malloc.h>
 #include <avahi-common/error.h>
+#include <avahi-common/timeval.h>
 
 #include <avahi-core/log.h>
 #include <avahi-core/lookup.h>
@@ -57,7 +59,22 @@
 
 #define BUFFER_SIZE (20*1024)
 
+/* Connection limits (CVE-2025-59529). Every client costs one file
+ * descriptor and about 41 KB of memory, so the number of clients is
+ * bounded. Clients of unprivileged users may not take the slots reserved
+ * for root, and one unprivileged user may not take all of theirs. */
 #define CLIENTS_MAX 50
+#define CLIENTS_MAX_UNPRIVILEGED 40
+#define CLIENTS_MAX_PER_UID 10
+
+/* How long to stop accepting after accept() ran out of descriptors or
+ * memory: the pending connection keeps the socket readable, so retrying
+ * immediately would spin. */
+#define ACCEPT_PAUSE_MSEC 1000
+
+/* Refused connections and accept() failures are logged at most once per
+ * this many seconds; the rest go to the debug log. */
+#define LOG_INTERVAL_SEC 60
 
 typedef struct Client Client;
 typedef struct Server Server;
@@ -78,6 +95,9 @@ struct Client {
     int fd;
     AvahiWatch *watch;
 
+    int have_uid;
+    uid_t uid;
+
     char inbuf[BUFFER_SIZE], outbuf[BUFFER_SIZE];
     size_t inbuf_length, outbuf_length;
 
@@ -97,7 +117,11 @@ struct Server {
     AVAHI_LLIST_HEAD(Client, clients);
 
     unsigned n_clients;
+    unsigned n_unprivileged_clients;
     int remove_socket;
+
+    AvahiTimeout *accept_timeout;
+    time_t last_refuse_log, last_accept_log;
 };
 
 static Server *server = NULL;
@@ -109,6 +133,11 @@ static void client_free(Client *c) {
 
     assert(c->server->n_clients >= 1);
     c->server->n_clients--;
+
+    if (!c->have_uid || c->uid != 0) {
+        assert(c->server->n_unprivileged_clients >= 1);
+        c->server->n_unprivileged_clients--;
+    }
 
     if (c->host_name_resolver)
         avahi_s_host_name_resolver_free(c->host_name_resolver);
@@ -126,7 +155,7 @@ static void client_free(Client *c) {
     avahi_free(c);
 }
 
-static void client_new(Server *s, int fd) {
+static void client_new(Server *s, int fd, int have_uid, uid_t uid) {
     Client *c;
 
     assert(fd >= 0);
@@ -135,6 +164,8 @@ static void client_new(Server *s, int fd) {
     c->server = s;
     c->fd = fd;
     c->state = CLIENT_IDLE;
+    c->have_uid = have_uid;
+    c->uid = uid;
 
     c->inbuf_length = c->outbuf_length = 0;
 
@@ -146,6 +177,9 @@ static void client_new(Server *s, int fd) {
 
     AVAHI_LLIST_PREPEND(Client, clients, s->clients, c);
     s->n_clients++;
+
+    if (!have_uid || uid != 0)
+        s->n_unprivileged_clients++;
 }
 
 static void client_output(Client *c, const uint8_t*data, size_t size) {
@@ -434,18 +468,117 @@ static void client_work(AvahiWatch *watch, AVAHI_GCC_UNUSED int fd, AvahiWatchEv
         (c->inbuf_length < sizeof(c->inbuf) ? AVAHI_WATCH_IN : 0));
 }
 
+/* Returns non-zero when the caller should log at the normal level, at most
+ * once per LOG_INTERVAL_SEC. */
+static int log_due(time_t *last) {
+    time_t now = time(NULL);
+
+    if (*last != 0 && now >= *last && now - *last < LOG_INTERVAL_SEC)
+        return 0;
+
+    *last = now;
+    return 1;
+}
+
+static int get_peer_uid(int fd, uid_t *ret_uid) {
+#ifdef SO_PEERCRED
+    struct ucred cred;
+    socklen_t len = sizeof(cred);
+
+    memset(&cred, 0, sizeof(cred));
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0 || len != sizeof(cred))
+        return -1;
+
+    *ret_uid = cred.uid;
+    return 0;
+#else
+    (void) fd;
+    (void) ret_uid;
+    return -1;
+#endif
+}
+
+static const char *client_refusal_reason(Server *s, int have_uid, uid_t uid) {
+    Client *c;
+    unsigned n = 0;
+
+    if (s->n_clients >= CLIENTS_MAX)
+        return "too many clients";
+
+    if (have_uid && uid == 0)
+        return NULL;
+
+    if (s->n_unprivileged_clients >= CLIENTS_MAX_UNPRIVILEGED)
+        return "too many unprivileged clients";
+
+    if (!have_uid)
+        return NULL;
+
+    for (c = s->clients; c; c = c->clients_next)
+        if (c->have_uid && c->uid == uid && ++n >= CLIENTS_MAX_PER_UID)
+            return "too many clients of this user";
+
+    return NULL;
+}
+
+static void accept_timeout_callback(AvahiTimeout *t, void *userdata) {
+    Server *s = userdata;
+
+    assert(s);
+    assert(s->accept_timeout == t);
+
+    s->poll_api->timeout_free(t);
+    s->accept_timeout = NULL;
+    s->poll_api->watch_update(s->watch, AVAHI_WATCH_IN);
+}
+
 static void server_work(AVAHI_GCC_UNUSED AvahiWatch *watch, int fd, AvahiWatchEvent events, void *userdata) {
     Server *s = userdata;
 
     assert(s);
 
     if (events & AVAHI_WATCH_IN) {
-        int cfd;
+        int cfd, have_uid;
+        uid_t uid = (uid_t) -1;
+        const char *reason;
 
-        if ((cfd = accept(fd, NULL, NULL)) < 0)
-            avahi_log_error("accept(): %s", strerror(errno));
-        else
-            client_new(s, cfd);
+        if ((cfd = accept(fd, NULL, NULL)) < 0) {
+            int e = errno;
+
+            if (e == EINTR || e == EAGAIN || e == EWOULDBLOCK || e == ECONNABORTED)
+                return;
+
+            if (log_due(&s->last_accept_log))
+                avahi_log_error("accept(): %s", strerror(e));
+            else
+                avahi_log_debug("accept(): %s", strerror(e));
+
+            if ((e == EMFILE || e == ENFILE || e == ENOBUFS || e == ENOMEM) && !s->accept_timeout) {
+                struct timeval tv;
+
+                s->poll_api->watch_update(s->watch, 0);
+                s->accept_timeout = s->poll_api->timeout_new(s->poll_api, avahi_elapse_time(&tv, ACCEPT_PAUSE_MSEC, 0), accept_timeout_callback, s);
+                if (!s->accept_timeout)
+                    s->poll_api->watch_update(s->watch, AVAHI_WATCH_IN);
+            }
+
+            return;
+        }
+
+        have_uid = get_peer_uid(cfd, &uid) == 0;
+
+        if ((reason = client_refusal_reason(s, have_uid, uid))) {
+            if (log_due(&s->last_refuse_log))
+                avahi_log_warn("Refusing simple protocol connection from uid %ld: %s (further refusals are logged at debug level for %i seconds).",
+                               have_uid ? (long) uid : -1L, reason, LOG_INTERVAL_SEC);
+            else
+                avahi_log_debug("Refusing simple protocol connection from uid %ld: %s.",
+                                have_uid ? (long) uid : -1L, reason);
+            close(cfd);
+            return;
+        }
+
+        client_new(s, cfd, have_uid, uid);
     }
 }
 
@@ -461,6 +594,9 @@ int simple_protocol_setup(const AvahiPoll *poll_api) {
     server->remove_socket = 0;
     server->fd = -1;
     server->n_clients = 0;
+    server->n_unprivileged_clients = 0;
+    server->accept_timeout = NULL;
+    server->last_refuse_log = server->last_accept_log = 0;
     AVAHI_LLIST_HEAD_INIT(Client, server->clients);
     server->watch = NULL;
 
@@ -544,6 +680,9 @@ void simple_protocol_shutdown(void) {
 
         while (server->clients)
             client_free(server->clients);
+
+        if (server->accept_timeout)
+            server->poll_api->timeout_free(server->accept_timeout);
 
         if (server->watch)
             server->poll_api->watch_free(server->watch);
