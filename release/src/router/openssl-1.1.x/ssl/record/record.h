@@ -83,7 +83,6 @@ typedef struct record_pqueue_st {
 typedef struct dtls1_record_data_st {
     unsigned char *packet;
     size_t packet_length;
-    SSL3_BUFFER rbuf;
     SSL3_RECORD rrec;
 #ifndef OPENSSL_NO_SCTP
     struct bio_dgram_sctp_rcvinfo recordinfo;
@@ -166,6 +165,10 @@ typedef struct record_layer_st {
     unsigned int is_first_record;
     /* Count of the number of consecutive warning alerts received */
     unsigned int alert_count;
+    /* Explicit IV length for TLS 1.2 AEAD ciphersuites */
+    size_t eivlen;
+    /* Tag length for TLS 1.2 AEAD ciphersuites */
+    size_t taglen;
     DTLS_RECORD_LAYER *d;
 } RECORD_LAYER;
 

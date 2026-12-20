@@ -180,6 +180,8 @@ static X509 *ocsp_find_signer_sk(STACK_OF(X509) *certs, OCSP_RESPID *id)
     /* Lookup by key hash */
 
     /* If key hash isn't SHA1 length then forget it */
+    if (id->value.byKey == NULL)
+        return NULL;
     if (id->value.byKey->length != SHA_DIGEST_LENGTH)
         return NULL;
     keyhash = id->value.byKey->data;
