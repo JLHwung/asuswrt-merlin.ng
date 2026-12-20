@@ -75,8 +75,13 @@ int start_sshd(void)
 
 	f_write_string("/root/.ssh/authorized_keys", get_parsed_key("sshd_authkeys", buf), 0, 0700);
 
+	/* ECDSA host keys used by dropbear < 2026.95 may have leaked through
+	 * signing timing (CVE-2026-146431). Drop the old stored key so that a
+	 * new one is generated once and kept under a new name. */
+	unlink(UPLOAD_CERT_FOLDER "/sshd_ecdsakey");
+
 	if (check_host_key("rsa", "sshd_hostkey", "/etc/dropbear/dropbear_rsa_host_key") |
-	    check_host_key("ecdsa", "sshd_ecdsakey", "/etc/dropbear/dropbear_ecdsa_host_key") |
+	    check_host_key("ecdsa", "sshd_ecdsakey2", "/etc/dropbear/dropbear_ecdsa_host_key") |
 	    check_host_key("ed25519", "sshd_ed25519key", "/etc/dropbear/dropbear_ed25519_host_key"))
 		logmessage("dropbear", "Generated SSH keys");
 
