@@ -8,7 +8,7 @@
 #
 
 AC_PREREQ(2.61)
-AC_INIT(sqlite, 3.7.2, http://www.sqlite.org)
+AC_INIT(sqlite, 3.55.0, http://www.sqlite.org)
 AC_CONFIG_SRCDIR([sqlite3.c])
 
 # Use automake.
@@ -24,6 +24,11 @@ AC_PROG_LIBTOOL
 
 # Check for library functions that SQLite can optionally use.
 AC_CHECK_FUNCS([fdatasync usleep fullfsync localtime_r gmtime_r])
+
+# SQLite >= 3.4x uses signbit() (uClibc: __signbit in libm) in the library and
+# floor()/ceil() in shell.c extensions, so link the math library like the
+# upstream autoconf/autosetup builds do.
+AC_SEARCH_LIBS([floor], [m])
 
 AC_CONFIG_FILES([Makefile sqlite3.pc])
 AC_SUBST(BUILD_CFLAGS)
