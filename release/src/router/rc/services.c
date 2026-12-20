@@ -4881,6 +4881,9 @@ void start_upnp(void)
 					"upnp_nat_chain=VUPNP\n"
 					"notify_interval=%d\n"
 					"system_uptime=yes\n"
+					/* keep port forwarding with a private WAN IP (double NAT), as
+					 * miniupnpd 2.1 did; 2.3.x disables it unless this is set */
+					"ext_allow_private_ipv4=yes\n"
 					"friendly_name=%s\n"
 					"model_name=%s\n"
 					"model_description=%s\n"

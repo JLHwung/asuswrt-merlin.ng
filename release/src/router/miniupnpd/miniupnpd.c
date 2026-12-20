@@ -1,8 +1,8 @@
-/* $Id: miniupnpd.c,v 1.259 2024/01/17 00:05:14 nanard Exp $ */
+/* $Id: miniupnpd.c,v 1.268 2025/04/08 21:28:42 nanard Exp $ */
 /* vim: tabstop=4 shiftwidth=4 noexpandtab
  * MiniUPnP project
  * http://miniupnp.free.fr/ or https://miniupnp.tuxfamily.org/
- * (c) 2006-2024 Thomas Bernard
+ * (c) 2006-2026 Thomas Bernard
  * This software is subject to the conditions detailed
  * in the LICENCE file provided within the distribution */
 
@@ -51,16 +51,16 @@
 #include <cap-ng.h>
 #endif
 
+#ifdef USE_SYSTEMD
+#include <systemd/sd-daemon.h>
+#endif
+
 /* unix sockets */
 #ifdef USE_MINIUPNPDCTL
 #include <sys/un.h>
 #endif
 #ifdef ENABLE_HTTPS
 #include <openssl/crypto.h>
-#endif
-
-#ifdef DYNAMIC_OS_VERSION
-#include <sys/utsname.h>
 #endif
 
 #ifdef TOMATO
@@ -82,6 +82,9 @@
 #include "daemonize.h"
 #include "upnpevents.h"
 #include "asyncsendto.h"
+#ifdef DYNAMIC_OS_VERSION
+#include "getosversion.h"
+#endif
 #ifdef ENABLE_NATPMP
 #include "natpmp.h"
 #ifdef ENABLE_PCP
@@ -113,10 +116,17 @@ struct ctlelem {
 static struct nfq_handle *nfqHandle;
 static struct sockaddr_in ssdp;
 
+/* data for the callback */
+struct nfq_cb_data {
+	int sudp;
+	unsigned short http_port;
+	unsigned short https_port;
+};
+
 /* prototypes */
-static int nfqueue_cb( struct nfq_q_handle *qh, struct nfgenmsg *nfmsg, struct nfq_data *nfa, void *data) ;
-int identify_ip_protocol (char *payload);
-int get_udp_dst_port (char *payload);
+static int nfqueue_cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg, struct nfq_data *nfa, void *data);
+int identify_ip_protocol(const unsigned char *payload);
+int get_udp_dst_port(const unsigned char *payload);
 #endif	/* ENABLE_NFQUEUE */
 
 /* variables used by signals */
@@ -144,7 +154,7 @@ tomato_save(const char *fname)
 	unsigned short iport;
 	unsigned int leaseduration;
 	unsigned int timestamp;
-	char proto[4];
+	char proto[8];
 	char iaddr[32];
 	char desc[64];
 	char rhost[32];
@@ -237,7 +247,7 @@ tomato_delete(void)
 	unsigned short eport;
 	unsigned short iport;
 	unsigned int leaseduration;
-	char proto[4];
+	char proto[8];
 	char iaddr[32];
 	char desc[64];
 	char rhost[32];
@@ -302,6 +312,14 @@ tomato_helper(void)
 }
 #endif  /* 1 (tomato) */
 #endif	/* TOMATO */
+
+static int gen_current_notify_interval(int notify_interval) {
+	/* if possible, remove a random number of seconds between 1 and 64 */
+	if (notify_interval > 65)
+		return notify_interval - 1 - (random() & 0x3f);
+	else
+		return notify_interval;
+}
 
 /* OpenAndConfHTTPSocket() :
  * setup the socket used to handle incoming HTTP connections. */
@@ -465,6 +483,11 @@ ProcessIncomingHTTP(int shttpl, const char * protocol)
 		if(errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
 			syslog(LOG_ERR, "accept(http): %m");
 	}
+	else if (shttp >= FD_SETSIZE)
+	{
+		syslog(LOG_ERR, "fd %d >= FD_SETSIZE, closing", shttp);
+		close(shttp);
+	}
 	else
 	{
 		struct upnphttp * tmp = 0;
@@ -529,7 +552,7 @@ ProcessIncomingHTTP(int shttpl, const char * protocol)
 
 #ifdef ENABLE_NFQUEUE
 
-int identify_ip_protocol(char *payload) {
+int identify_ip_protocol(const unsigned char *payload) {
     return payload[9];
 }
 
@@ -537,63 +560,55 @@ int identify_ip_protocol(char *payload) {
 /*
  * This function returns the destination port of the captured packet UDP
  */
-int get_udp_dst_port(char *payload) {
-        char *pkt_data_ptr = NULL;
-        pkt_data_ptr = payload + sizeof(struct ip);
+int get_udp_dst_port(const unsigned char *payload) {
+	/* Cast the UDP Header from the raw packet */
+	const struct udphdr *udp = (const struct udphdr *)(payload + sizeof(struct ip));
 
-    /* Cast the UDP Header from the raw packet */
-    struct udphdr *udp = (struct udphdr *) pkt_data_ptr;
-
-    /* get the dst port of the packet */
-    return(ntohs(udp->dest));
-
+	/* get the dst port of the packet */
+	return(ntohs(udp->dest));
 }
+
 static int
-OpenAndConfNFqueue(){
-
-        struct nfq_q_handle *myQueue;
-        struct nfnl_handle *netlinkHandle;
-
-        int fd = 0, e = 0;
+OpenAndConfNFqueue(struct nfq_cb_data * cb_data) {
+	struct nfq_q_handle *myQueue;
+	struct nfnl_handle *netlinkHandle;
+	int e;
 
 	inet_pton(AF_INET, "239.255.255.250", &(ssdp.sin_addr));
 
-        /* Get a queue connection handle from the module */
-        if (!(nfqHandle = nfq_open())) {
+	/* Get a queue connection handle from the module */
+	if (!(nfqHandle = nfq_open())) {
 		syslog(LOG_ERR, "Error in nfq_open(): %m");
-                return -1;
-        }
+		return -1;
+	}
 
-        /* Unbind the handler from processing any IP packets
-           Not totally sure why this is done, or if it's necessary... */
-        if ((e = nfq_unbind_pf(nfqHandle, AF_INET)) < 0) {
+	/* Unbind the handler from processing any IP packets
+	   Not totally sure why this is done, or if it's necessary... */
+	if ((e = nfq_unbind_pf(nfqHandle, AF_INET)) < 0) {
 		syslog(LOG_ERR, "Error in nfq_unbind_pf(): %m");
-                return -1;
-        }
+		return -1;
+	}
 
-        /* Bind this handler to process IP packets... */
-        if (nfq_bind_pf(nfqHandle, AF_INET) < 0) {
+	/* Bind this handler to process IP packets... */
+	if (nfq_bind_pf(nfqHandle, AF_INET) < 0) {
 		syslog(LOG_ERR, "Error in nfq_bind_pf(): %m");
-                return -1;
-        }
+		return -1;
+	}
 
-        /*      Install a callback on queue -Q */
-        if (!(myQueue = nfq_create_queue(nfqHandle,  nfqueue, &nfqueue_cb, NULL))) {
+	/*      Install a callback on queue -Q */
+	if (!(myQueue = nfq_create_queue(nfqHandle,  nfqueue, &nfqueue_cb, cb_data))) {
 		syslog(LOG_ERR, "Error in nfq_create_queue(): %m");
-                return -1;
-        }
+		return -1;
+	}
 
-        /*      Turn on packet copy mode */
-        if (nfq_set_mode(myQueue, NFQNL_COPY_PACKET, 0xffff) < 0) {
+	/*      Turn on packet copy mode */
+	if (nfq_set_mode(myQueue, NFQNL_COPY_PACKET, 0xffff) < 0) {
 		syslog(LOG_ERR, "Error setting packet copy mode (): %m");
-                return -1;
-        }
+		return -1;
+	}
 
-        netlinkHandle = nfq_nfnlh(nfqHandle);
-        fd = nfnl_fd(netlinkHandle);
-
-	return fd;
-
+	netlinkHandle = nfq_nfnlh(nfqHandle);
+	return nfnl_fd(netlinkHandle);
 }
 
 
@@ -603,24 +618,31 @@ static int nfqueue_cb(
                 struct nfq_data *nfa,
                 void *data) {
 
-	char	*pkt;
+	unsigned char *pkt;
 	struct nfqnl_msg_packet_hdr *ph;
+	struct nfq_cb_data * cb_data = (struct nfq_cb_data *)data;
 	ph = nfq_get_msg_packet_hdr(nfa);
 
 	if ( ph ) {
-
-		int id = 0, size = 0;
-		id = ntohl(ph->packet_id);
-
-		size = nfq_get_payload(nfa, &pkt);
-
-    		struct ip *iph = (struct ip *) pkt;
-
-		int id_protocol = identify_ip_protocol(pkt);
-
-		int dport = get_udp_dst_port(pkt);
-
+		struct ip *iph;
+		int id, size;
+		int id_protocol, dport;
 		int x = sizeof (struct ip) + sizeof (struct udphdr);
+
+		id = ntohl(ph->packet_id);
+		size = nfq_get_payload(nfa, &pkt);
+		if (size < 0) {
+			syslog(LOG_ERR, "nfq_get_payload failed");
+			return 1;
+		}
+		if (size < (int)(sizeof(struct ip) + sizeof(struct udphdr))) {
+			syslog(LOG_ERR, "nfq_get_payload too short: %d bytes", size);
+			return 1;
+		}
+
+		iph = (struct ip *) pkt;
+		id_protocol = identify_ip_protocol(pkt);
+		dport = get_udp_dst_port(pkt);
 
 		/* packets we are interested in are UDP multicast to 239.255.255.250:1900
 		 * and start with a data string M-SEARCH
@@ -636,16 +658,16 @@ static int nfqueue_cb(
 
 					struct udphdr *udp = (struct udphdr *) (pkt + sizeof(struct ip));
 
-					char *dd = pkt + x;
+					const char *dd = (char *)pkt + x;
 
 					struct sockaddr_in sendername;
 					sendername.sin_family = AF_INET;
 					sendername.sin_port = udp->source;
 					sendername.sin_addr.s_addr = iph->ip_src.s_addr;
 
-					/* printf("pkt found %s\n",dd);*/
-					ProcessSSDPData (sudp, dd, size - x,
-					                 &sendername, -1, (unsigned short) 5555);
+					/* @todo : use data to pass sudp and port/https_port */
+					ProcessSSDPData (cb_data->sudp, dd, size - x,
+					                 (struct sockaddr *)&sendername, -1, cb_data->http_port);
 				}
 			}
 		}
@@ -653,7 +675,7 @@ static int nfqueue_cb(
 		nfq_set_verdict(qh, id, NF_ACCEPT, 0, NULL);
 
 	} else {
-		syslog(LOG_ERR,"nfq_get_msg_packet_hdr failed");
+		syslog(LOG_ERR, "nfq_get_msg_packet_hdr failed");
 		return 1;
 		/* from nfqueue source: 0 = ok, >0 = soft error, <0 hard error */
 	}
@@ -661,17 +683,19 @@ static int nfqueue_cb(
 	return 0;
 }
 
-static void ProcessNFQUEUE(int fd){
+static void ProcessNFQUEUE(int fd) {
 	char buf[4096];
 
-	socklen_t len_r;
+	socklen_t len_r = sizeof(struct sockaddr_in);
 	struct sockaddr_in sendername;
-	len_r = sizeof(struct sockaddr_in);
 
-        int res = recvfrom(fd, buf, sizeof(buf), 0,
-			(struct sockaddr *)&sendername, &len_r);
-
-	nfq_handle_packet(nfqHandle, buf, res);
+	ssize_t res = recvfrom(fd, buf, sizeof(buf), 0,
+	                       (struct sockaddr *)&sendername, &len_r);
+	if (res < 0) {
+		syslog(LOG_ERR, "ProcessNFQUEUE recvfrom: %m");
+	} else {
+		nfq_handle_packet(nfqHandle, buf, res);
+	}
 }
 #endif
 
@@ -881,7 +905,7 @@ set_startup_time(void)
 		}
 		else
 		{
-			startup_time = boottime.tv_sec;
+			startup_time -= (time(NULL) - boottime.tv_sec); /* keep startup_time in the monotonic domain (epoch SSSOE) */
 		}
 #endif
 	}
@@ -896,10 +920,13 @@ struct runtime_vars {
 #ifdef ENABLE_HTTPS
 	int https_port;	/* HTTPS Port */
 #endif
-	int notify_interval;	/* seconds between SSDP announces */
+	int notify_interval;	/* seconds between SSDP announces. Should be >= 900s */
 	/* unused rules cleaning related variables : */
 	int clean_ruleset_threshold;	/* threshold for removing unused rules */
 	int clean_ruleset_interval;		/* (minimum) interval between checks. 0=disabled */
+#ifdef USE_SYSTEMD
+	int systemd_notify;
+#endif
 };
 
 /* parselanaddr()
@@ -920,33 +947,59 @@ parselanaddr(struct lan_addr_s * lan_addr, const char * str, int debug_flag)
 	const char * p;
 	unsigned int n;
 	char tmp[16];
+	unsigned int dot_count = 0;
+	int only_digits_and_dots = 1;
 
 	memset(lan_addr, 0, sizeof(struct lan_addr_s));
 	p = str;
-	while(*p && *p != '/' && !isspace(*p))
+	while(*p && *p != '/' && !isspace((unsigned char)*p)) {
+		if (*p == '.')
+			dot_count++;
+		else if (!isdigit((unsigned char)*p))
+			only_digits_and_dots = 0;
 		p++;
+	}
 	n = p - str;
-	if(!isdigit(str[0]) && n < (int)sizeof(lan_addr->ifname))
-	{
-		/* not starting with a digit : suppose it is an interface name */
+	if(!only_digits_and_dots || dot_count != 3) {
+		/* not only digits and dots : suppose it is an interface name */
+		int r;
+		if (n >= (unsigned int)sizeof(lan_addr->ifname)) {
+			INIT_PRINT_ERR("interface name \"%.*s\" is too long (maximum is %d caracters)\n",
+			               n, str, (int)sizeof(lan_addr->ifname) - 1);
+			goto parselan_error;
+		}
 		memcpy(lan_addr->ifname, str, n);
 		lan_addr->ifname[n] = '\0';
-		if(getifaddr(lan_addr->ifname, lan_addr->str, sizeof(lan_addr->str),
-		             &lan_addr->addr, &lan_addr->mask) < 0) {
+		r = getifaddr(lan_addr->ifname, lan_addr->str, sizeof(lan_addr->str),
+		             &lan_addr->addr, &lan_addr->mask);
 #ifdef ENABLE_IPV6
-			fprintf(stderr, "interface \"%s\" has no IPv4 address\n", str);
-			syslog(LOG_NOTICE, "interface \"%s\" has no IPv4 address\n", str);
+		if(r == GETIFADDR_NO_ADDRESS) {
+			fprintf(stderr, "interface \"%s\" has no IPv4 address\n", lan_addr->ifname);
+			syslog(LOG_NOTICE, "interface \"%s\" has no IPv4 address\n", lan_addr->ifname);
 			lan_addr->str[0] = '\0';
 			lan_addr->addr.s_addr = htonl(0x00000000u);
 			lan_addr->mask.s_addr = htonl(0xffffffffu);
-#else /* ENABLE_IPV6 */
+		} else if(r != GETIFADDR_OK) {
+			INIT_PRINT_ERR("error getting address for interface %s\n", lan_addr->ifname);
 			goto parselan_error;
-#endif /* ENABLE_IPV6 */
 		}
-		/*printf("%s => %s\n", lan_addr->ifname, lan_addr->str);*/
-	}
-	else
-	{
+#else /* ENABLE_IPV6 */
+		if(r == GETIFADDR_NO_ADDRESS) {
+			INIT_PRINT_ERR("interface \"%s\" has no address\n", lan_addr->ifname);
+			goto parselan_error;
+		} else if (r == GETIFADDR_DEVICE_NOT_CONFIGURED) {
+			INIT_PRINT_ERR("interface \"%s\" is not configured\n", lan_addr->ifname);
+			goto parselan_error;
+		} else if (r == GETIFADDR_IF_DOWN) {
+			INIT_PRINT_ERR("interface \"%s\" is down\n", lan_addr->ifname);
+			goto parselan_error;
+		} else if(r != GETIFADDR_OK) {
+			INIT_PRINT_ERR("error getting address for interface %s\n", lan_addr->ifname);
+			goto parselan_error;
+		}
+#endif /* ENABLE_IPV6 */
+	} else { /* if(!only_digits_and_dots || dot_count != 3) */
+		/* only digits and 3 dots, so it looks like an IPv4 address */
 		if(n>15)
 			goto parselan_error;
 		memcpy(lan_addr->str, str, n);
@@ -964,12 +1017,12 @@ parselanaddr(struct lan_addr_s * lan_addr, const char * str, int debug_flag)
 	if(*p == '/')
 	{
 		const char * q = ++p;
-		while(*p && isdigit(*p))
+		while(*p && isdigit((unsigned char)*p))
 			p++;
 		if(*p=='.')
 		{
 			/* parse mask in /255.255.255.0 format */
-			while(*p && (*p=='.' || isdigit(*p)))
+			while(*p && (*p=='.' || isdigit((unsigned char)*p)))
 				p++;
 			n = p - q;
 			if(n >= sizeof(tmp))
@@ -995,12 +1048,12 @@ parselanaddr(struct lan_addr_s * lan_addr, const char * str, int debug_flag)
 	}
 #ifdef MULTIPLE_EXTERNAL_IP
 	/* skip spaces */
-	while(*p && isspace(*p))
+	while(*p && isspace((unsigned char)*p))
 		p++;
 	if(*p) {
 		/* parse the exteral IP address to associate with this subnet */
 		n = 0;
-		while(p[n] && !isspace(*p))
+		while(p[n] && !isspace((unsigned char)*p))
 			n++;
 		if(n<=15) {
 			memcpy(lan_addr->ext_ip_str, p, n);
@@ -1011,21 +1064,26 @@ parselanaddr(struct lan_addr_s * lan_addr, const char * str, int debug_flag)
 				return -1;
 			}
 			if(addr_is_reserved(&lan_addr->ext_ip_addr)) {
-				/* error */
-				INIT_PRINT_ERR("Error: option ext_ip address contains reserved / private address : %s\n", lan_addr->ext_ip_str);
-				return -1;
+				if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+					syslog(LOG_WARNING, "IGNORED : option ext_ip address contains reserved / private address : %s", lan_addr->ext_ip_str);
+				} else {
+					/* error */
+					INIT_PRINT_ERR("Error: option ext_ip address contains reserved / private address : %s\n", lan_addr->ext_ip_str);
+					return -1;
+				}
 			}
 		}
 	}
 #else
+	/* add associated network interfaces (for bridges) */
 	while(*p) {
 		/* skip spaces */
-		while(*p && isspace(*p))
+		while(*p && isspace((unsigned char)*p))
 			p++;
 		if(*p) {
 			unsigned int index;
 			n = 0;
-			while(p[n] && !isspace(p[n]) && n < sizeof(tmp)) {
+			while(p[n] && !isspace((unsigned char)p[n]) && n < sizeof(tmp)) {
 				tmp[n] = p[n];
 				n++;
 			}
@@ -1055,13 +1113,6 @@ parselanaddr(struct lan_addr_s * lan_addr, const char * str, int debug_flag)
 			syslog(LOG_WARNING, "Cannot get index for network interface %s\n",
 			        lan_addr->ifname);
 		}
-	} else {
-#ifdef ENABLE_IPV6
-		INIT_PRINT_ERR("Error: please specify LAN network interface by name instead of IPv4 address : %s\n", str);
-		return -1;
-#else
-		syslog(LOG_NOTICE, "it is advised to use network interface name instead of %s", str);
-#endif
 	}
 	return 0;
 parselan_error:
@@ -1100,25 +1151,75 @@ int update_ext_ip_addr_from_stun(int init)
 		syslog(LOG_INFO, "Port forwarding is now enabled");
 	} else if ((init || !disable_port_forwarding) && restrictive_nat) {
 		if (addr_is_reserved(&if_addr)) {
-			syslog(LOG_WARNING, "STUN: ext interface %s with private IP address %s is now behind restrictive or symmetric NAT with public IP address %s which does not support port forwarding", ext_if_name, if_addr_str, ext_addr_str);
+			syslog(LOG_WARNING, "STUN: ext interface %s with private IP address %s is now possibly behind restrictive or symmetric NAT with public IP address %s which does not support port forwarding", ext_if_name, if_addr_str, ext_addr_str);
 			syslog(LOG_WARNING, "NAT on upstream router blocks incoming connections set by miniupnpd");
 			syslog(LOG_WARNING, "Turn off NAT on upstream router or change it to full-cone NAT 1:1 type");
 		} else {
 			syslog(LOG_WARNING, "STUN: ext interface %s has now public IP address %s but firewall filters incoming connections set by miniunnpd", ext_if_name, if_addr_str);
 			syslog(LOG_WARNING, "Check configuration of firewall on local machine and also on upstream router");
 		}
-		syslog(LOG_WARNING, "Port forwarding is now disabled");
+		if (!GETFLAG(ALLOWFILTEREDSTUNMASK)) {
+			syslog(LOG_WARNING, "Port forwarding is now disabled");
+			syslog(LOG_WARNING, "Set ext_perform_stun=allow-filtered if you still want to use port forwarding in current situation");
+		}
 	} else {
 		syslog(LOG_INFO, "STUN: ... done");
 	}
 
 	use_ext_ip_addr = ext_addr_str;
-	disable_port_forwarding = restrictive_nat;
+	if (!GETFLAG(ALLOWFILTEREDSTUNMASK))
+		disable_port_forwarding = restrictive_nat;
 	return 0;
 }
 
+/*! \brief check external IP address and update disable_port_forwarding
+ */
+static void update_disable_port_forwarding(void)
+{
+	char if_addr[INET_ADDRSTRLEN];
+	struct in_addr addr;
+	int r = getifaddr(ext_if_name, if_addr, INET_ADDRSTRLEN, &addr, NULL);
+	if (r < 0) {
+		switch(r) {
+		case GETIFADDR_DEVICE_NOT_CONFIGURED:
+			syslog(LOG_WARNING, "ext interface %s is not configured / no such device", ext_if_name);
+			break;
+		case GETIFADDR_IF_DOWN:
+			syslog(LOG_WARNING, "ext interface %s is down", ext_if_name);
+			break;
+		case GETIFADDR_NO_ADDRESS:
+			syslog(LOG_WARNING, "ext interface %s has no IPv4 address. Network is down", ext_if_name);
+			break;
+		default:
+			syslog(LOG_ERR, "Error getting IPv4 address for ext interface %s. Network is down", ext_if_name);
+		}
+		disable_port_forwarding = 1;
+	} else {
+		int reserved = addr_is_reserved(&addr);
+		if (!disable_port_forwarding && reserved) {
+			if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+				syslog(LOG_WARNING, "IGNORED : Reserved / private IP address %s on ext interface %s", if_addr, ext_if_name);
+			} else {
+				syslog(LOG_WARNING, "Reserved / private IP address %s on ext interface %s: Port forwarding is impossible", if_addr, ext_if_name);
+				syslog(LOG_INFO, "You are probably behind NAT, enable option ext_perform_stun=yes to detect public IP address");
+				syslog(LOG_INFO, "Or use ext_ip= / -o option to declare public IP address");
+				syslog(LOG_INFO, "In case that miniupnpd is thinking that it's behind symmetric NAT while it actually is full-cone");
+				syslog(LOG_INFO, "You can set option ext_allow_private_ipv4=yes to enable port forwarding");
+				syslog(LOG_INFO, "But you may still need to configure stun server or ext_ip to make it work correctly");
+				syslog(LOG_INFO, "Public IP address is required by UPnP/PCP/PMP protocols and clients do not work without it");
+				disable_port_forwarding = 1;
+			}
+		} else if (disable_port_forwarding &&
+		           (!reserved || GETFLAG(ALLOWPRIVATEIPV4MASK))) {
+			syslog(LOG_INFO, "%s IP address %s on ext interface %s: Port forwarding is enabled",
+			       reserved ? "Reserved / private" : "Public", if_addr, ext_if_name);
+			disable_port_forwarding = 0;
+		}
+	}
+}
+
 /* fill uuidvalue_wan and uuidvalue_wcd based on uuidvalue_igd */
-void complete_uuidvalues(void)
+static void complete_uuidvalues(void)
 {
 	size_t len;
 	len = strlen(uuidvalue_igd);
@@ -1146,6 +1247,155 @@ void complete_uuidvalues(void)
 	}
 }
 
+/* the names of log_level= and --log-level */
+static const struct {
+	const char * name;
+	int level;
+} log_levels[] = {
+	{ "error", LOG_ERR },
+	{ "err", LOG_ERR },
+	{ "warning", LOG_WARNING },
+	{ "warn", LOG_WARNING },
+	{ "notice", LOG_NOTICE },
+	{ "info", LOG_INFO },
+	{ "debug", LOG_DEBUG },
+};
+
+/* The syslog level a name stands for, or -1 */
+static int
+log_level_of(const char * name)
+{
+	size_t i;
+
+	for(i = 0; i < sizeof(log_levels) / sizeof(log_levels[0]); i++)
+		if(strcasecmp(name, log_levels[i].name) == 0)
+			return log_levels[i].level;
+	return -1;
+}
+
+/* The name of a syslog level */
+static const char *
+log_level_name(int level)
+{
+	size_t i;
+
+	for(i = 0; i < sizeof(log_levels) / sizeof(log_levels[0]); i++)
+		if(log_levels[i].level == level)
+			return log_levels[i].name;
+	return "?";
+}
+
+void print_usage(FILE * out, const char * argv0) {
+	fprintf(out, "Usage:\n\t"
+	        "%s --version\n\t"
+	        "%s --help\n\t"
+	        "%s "
+#ifndef DISABLE_CONFIG_FILE
+			"[-f config_file] "
+#endif
+			"[-i ext_ifname] "
+#ifdef ENABLE_IPV6
+			"[-I ext_ifname6] [-4] "
+#endif
+			"[-o ext_ip]\n"
+#ifndef MULTIPLE_EXTERNAL_IP
+			"\t\t[-a listening_ip]"
+#else
+			"\t\t[-a listening_ip ext_ip]"
+#endif
+#ifdef ENABLE_HTTPS
+			" [-H https_port]"
+#endif
+			" [-p port] [-d] [-v] [--log-level level]"
+#if defined(USE_PF) || defined(USE_IPF)
+			" [-L]"
+#endif
+			" [-U] [-S0]"
+#ifdef ENABLE_NATPMP
+			" [-N]"
+#endif
+			"\n"
+			/*"[-l logfile] " not functionnal */
+			"\t\t[-u uuid] [-s serial] [-m model_number] \n"
+			"\t\t[-t notify_interval] "
+#ifndef NO_BACKGROUND_NO_PIDFILE
+			"[-P pid_filename] "
+#endif
+#ifdef ENABLE_MANUFACTURER_INFO_CONFIGURATION
+			"[-z fiendly_name]"
+#endif
+			"\n\t\t[-B down up] [-w url] [-r clean_ruleset_interval]\n"
+#ifdef USE_PF
+                        "\t\t[-q queue] [-T tag]\n"
+#endif
+#ifdef ENABLE_NFQUEUE
+                        "\t\t[-Q queue] [-n name]\n"
+#endif
+			"\t\t[-A \"permission rule\"] [-b BOOTID]"
+#ifdef IGD_V2
+			" [-1]"
+#endif
+			"\n"
+	        "\nNotes:\n\tThere can be one or several listening_ips.\n"
+	        "\tNotify interval is in seconds. Default is 900 seconds.\n"
+#ifndef NO_BACKGROUND_NO_PIDFILE
+			"\tDefault pid file is '%s'.\n"
+#endif
+			"\tDefault config file is '%s'.\n"
+			"\t-d starts miniupnpd in foreground, with its log on stderr too.\n"
+#ifdef USE_SYSTEMD
+	                "\t-D starts miniupnpd in foreground as a systemd service.\n"
+#endif
+			"\t-o argument is either an IPv4 address or \"STUN:host[:port]\".\n"
+#ifdef ENABLE_IPV6
+			"\t-4 disable IPv6\n"
+#endif
+#if defined(USE_PF) || defined(USE_IPF)
+			"\t-L sets packet log in pf and ipf on.\n"
+#endif
+			"\t-S0 disable \"secure\" mode so clients can add mappings to other ips\n"
+			"\t-U causes miniupnpd to report system uptime instead "
+			"of daemon uptime.\n"
+#ifdef ENABLE_NATPMP
+#ifdef ENABLE_PCP
+			"\t-N enables NAT-PMP and PCP functionality.\n"
+#else
+			"\t-N enables NAT-PMP functionality.\n"
+#endif
+#endif
+			"\t-B sets bitrates reported by daemon in bits per second.\n"
+			"\t-w sets the presentation url. Default is http address on port 80\n"
+#ifdef USE_PF
+			"\t-q sets the ALTQ queue in pf.\n"
+			"\t-T sets the tag name in pf.\n"
+#endif
+#ifdef ENABLE_NFQUEUE
+			"\t-Q sets the queue number that is used by NFQUEUE.\n"
+			"\t-n sets the name of the interface(s) that packets will arrive on.\n"
+#endif
+			"\t-A use following syntax for permission rules :\n"
+			"\t  (allow|deny) (external port range) ip/mask (internal port range)\n"
+			"\texamples :\n"
+			"\t  \"allow 1024-65535 192.168.1.0/24 1024-65535\"\n"
+			"\t  \"deny 0-65535 0.0.0.0/0 0-65535\"\n"
+			"\t-b sets the value of BOOTID.UPNP.ORG SSDP header\n"
+#ifdef IGD_V2
+			"\t-1 force reporting IGDv1 in rootDesc *use with care*\n"
+#endif
+			"\t-v, -vv, -vvv raise the log level by one each, from the environment\n"
+			"\t  variable MINIUPNPD_LOG_LEVEL, else from log_level=, else from\n"
+			"\t  LOG_NOTICE (LOG_WARNING with -d), up to LOG_DEBUG.\n"
+			"\t--log-level (or -l) sets the log level: error, warning, notice,\n"
+			"\t  info or debug, as log_level= does. It takes precedence over -v,\n"
+			"\t  MINIUPNPD_LOG_LEVEL and log_level=.\n"
+			"\t-h / --help prints this help and quits.\n"
+	        "", argv0, argv0, argv0,
+#ifndef NO_BACKGROUND_NO_PIDFILE
+			pidfilename,
+#endif
+			DEFAULT_CONFIG);
+}
+
 /* init phase :
  * 1) read configuration file
  * 2) read command line arguments
@@ -1166,7 +1416,14 @@ init(int argc, char * * argv, struct runtime_vars * v)
 	int pid;
 #endif
 	int debug_flag = 0;
-	int verbosity_level = 0;	/* for determining setlogmask() */
+#ifdef USE_SYSTEMD
+	int systemd_flag = 0;
+#endif
+	int verbosity_level = 0;	/* -v, -vv, -vvv: levels above the base */
+	int log_level = -1;		/* --log-level, -l */
+	int conf_log_level = -1;	/* log_level= */
+	int env_log_level = -1;		/* MINIUPNPD_LOG_LEVEL */
+	const char * env_value;
 	int openlog_option;
 	struct in_addr addr;
 	struct sigaction sa;
@@ -1179,13 +1436,14 @@ init(int argc, char * * argv, struct runtime_vars * v)
 	struct lan_addr_s * lan_addr;
 	struct lan_addr_s * lan_addr2;
 
-	/* only print usage if -h is used */
 	for(i=1; i<argc; i++)
 	{
-		if(0 == strcmp(argv[i], "-h") || 0 == strcmp(argv[i], "--help"))
-			goto print_usage;
 		if(0 == strcmp(argv[i], "-d"))
 			debug_flag = 1;
+#ifdef USE_SYSTEMD
+		else if(0 == strcmp(argv[i], "-D"))
+			systemd_flag = 1;
+#endif
 	}
 
 	openlog_option = LOG_PID|LOG_CONS;
@@ -1220,7 +1478,7 @@ init(int argc, char * * argv, struct runtime_vars * v)
 #ifdef ENABLE_HTTPS
 	v->https_port = -1;
 #endif
-	v->notify_interval = 30;	/* seconds between SSDP announces */
+	v->notify_interval = 900;	/* seconds between SSDP announces */
 	v->clean_ruleset_threshold = 20;
 	v->clean_ruleset_interval = 0;	/* interval between ruleset check. 0=disabled */
 #ifndef DISABLE_CONFIG_FILE
@@ -1252,9 +1510,18 @@ init(int argc, char * * argv, struct runtime_vars * v)
 			case UPNPEXT_IP:
 				use_ext_ip_addr = ary_options[i].value;
 				break;
+			case UPNPEXT_ALLOW_PRIVATE_IPV4:
+				if(strcmp(ary_options[i].value, "yes") == 0)
+					SETFLAG(ALLOWPRIVATEIPV4MASK);
+				break;
 			case UPNPEXT_PERFORM_STUN:
 				if(strcmp(ary_options[i].value, "yes") == 0)
 					SETFLAG(PERFORMSTUNMASK);
+				else if(strcmp(ary_options[i].value, "allow-filtered") == 0)
+				{
+					SETFLAG(PERFORMSTUNMASK);
+					SETFLAG(ALLOWFILTEREDSTUNMASK);
+				}
 				break;
 			case UPNPEXT_STUN_HOST:
 				ext_stun_host = ary_options[i].value;
@@ -1478,6 +1745,14 @@ init(int argc, char * * argv, struct runtime_vars * v)
 			case UPNPMINISSDPDSOCKET:
 				minissdpdsocketpath = ary_options[i].value;
 				break;
+			case UPNPLOGLEVEL:
+				conf_log_level = log_level_of(ary_options[i].value);
+				if(conf_log_level < 0) {
+					INIT_PRINT_ERR("log_level=%s: use error, warning, notice, info or debug\n",
+					               ary_options[i].value);
+					return 1;
+				}
+				break;
 #ifdef IGD_V2
 			case UPNPFORCEIGDDESCV1:
 				if (strcmp(ary_options[i].value, "yes") == 0)
@@ -1516,6 +1791,20 @@ init(int argc, char * * argv, struct runtime_vars * v)
 			INIT_PRINT_ERR("Unknown option: %s\n", argv[i]);
 			goto print_usage;
 		}
+		else if(0 == strcmp(argv[i], "--log-level") || 0 == strcmp(argv[i], "-l"))
+		{
+			if(i+1 >= argc) {
+				INIT_PRINT_ERR("Option %s takes one argument.\n", argv[i]);
+				goto print_usage;
+			}
+			log_level = log_level_of(argv[i+1]);
+			if(log_level < 0) {
+				INIT_PRINT_ERR("%s %s: use error, warning, notice, info or debug\n",
+				               argv[i], argv[i+1]);
+				goto print_usage;
+			}
+			i++;
+		}
 		else switch(argv[i][1])
 		{
 		case 'v':
@@ -1550,7 +1839,7 @@ init(int argc, char * * argv, struct runtime_vars * v)
 					char *ptr;
 					SETFLAG(PERFORMSTUNMASK);
 					ext_stun_host = argv[i] + 5;
-					ptr = strchr(ext_stun_host, ':');
+					ptr = strchr(argv[i] + 5, ':');
 					if (ptr) {
 						ext_stun_port = atoi(ptr+1);
 						*ptr = 0;
@@ -1734,6 +2023,10 @@ init(int argc, char * * argv, struct runtime_vars * v)
 #endif
 		case 'd':	/* discarding */
 			break;
+#ifdef USE_SYSTEMD
+		case 'D':	/* handled above, discarding */
+			break;
+#endif
 		case 'w':
 			if(i+1 < argc)
 				presurl = argv[++i];
@@ -1855,6 +2148,30 @@ init(int argc, char * * argv, struct runtime_vars * v)
 			goto print_usage;
 		}
 	}
+	/* MINIUPNPD_LOG_LEVEL, for a run under systemd (Environment=) or in a
+	 * container, where the command line is fixed */
+	env_value = getenv("MINIUPNPD_LOG_LEVEL");
+	if(env_value != NULL && env_value[0] != '\0') {
+		env_log_level = log_level_of(env_value);
+		if(env_log_level < 0) {
+			INIT_PRINT_ERR("MINIUPNPD_LOG_LEVEL=%s: use error, warning, notice, info or debug\n",
+			               env_value);
+			return 1;
+		}
+	}
+	/* The log level, as soon as the command line is read: --log-level, or
+	 * MINIUPNPD_LOG_LEVEL, or log_level= (else the base: LOG_NOTICE, and
+	 * LOG_WARNING with -d, whose log is on stderr) raised by one for each -v */
+	if(log_level < 0)
+	{
+		log_level = env_log_level >= 0 ? env_log_level
+		            : conf_log_level >= 0 ? conf_log_level
+		            : debug_flag ? LOG_WARNING : LOG_NOTICE;
+		log_level += verbosity_level;
+		if(log_level > LOG_DEBUG)
+			log_level = LOG_DEBUG;
+	}
+	setlogmask(LOG_UPTO(log_level));
 	if(!ext_if_name || !lan_addrs.lh_first) {
 		/* bad configuration */
 		if(!ext_if_name)
@@ -1862,6 +2179,20 @@ init(int argc, char * * argv, struct runtime_vars * v)
 		if (!lan_addrs.lh_first)
 		    INIT_PRINT_ERR("Error: Option -a missing and listening_ip is not set in config file\n");
 		goto print_usage;
+	}
+
+	/* check for LAN network interface names */
+	for(lan_addr = lan_addrs.lh_first; lan_addr != NULL; lan_addr = lan_addr->list.le_next) {
+		if(lan_addr->ifname[0] == '\0') {
+#ifdef ENABLE_IPV6
+			if(!GETFLAG(IPV6DISABLEDMASK)) {
+				INIT_PRINT_ERR("Error: please specify LAN network interface by name instead of IPv4 address : %s\n", lan_addr->str);
+				return 1;
+			}
+#endif
+			syslog(LOG_NOTICE, "it is advised to use network interface name instead of %s",
+			       lan_addr->str);
+		}
 	}
 
 	/* IPv6 ifname is defaulted to same as IPv4 */
@@ -1881,13 +2212,21 @@ init(int argc, char * * argv, struct runtime_vars * v)
 			return 1;
 		}
 		if (addr_is_reserved(&addr)) {
-			INIT_PRINT_ERR("Error: option ext_ip contains reserved / private address %s, not public routable\n", use_ext_ip_addr);
-			return 1;
+			if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+				syslog(LOG_WARNING, "IGNORED : option ext_ip contains reserved / private address %s, not public routable", use_ext_ip_addr);
+			} else {
+				INIT_PRINT_ERR("Error: option ext_ip contains reserved / private address %s, not public routable\n", use_ext_ip_addr);
+				return 1;
+			}
 		}
 	}
 
 #ifndef NO_BACKGROUND_NO_PIDFILE
-	if(debug_flag)
+	if (debug_flag
+#ifdef USE_SYSTEMD
+	    || systemd_flag
+#endif
+	)
 	{
 		pid = getpid();
 	}
@@ -1904,22 +2243,12 @@ init(int argc, char * * argv, struct runtime_vars * v)
 	}
 #endif
 
-	if(!debug_flag)
-	{
-		switch (verbosity_level)
-		{
-		case 0:
-			/* speed things up and ignore LOG_INFO and LOG_DEBUG */
-			setlogmask(LOG_UPTO(LOG_NOTICE));
-			break;
-		case 1:
-			/* ignore LOG_DEBUG */
-			setlogmask(LOG_UPTO(LOG_INFO));
-			break;
-		case 2:
-			setlogmask(LOG_UPTO(LOG_DEBUG));
-		}
-	}
+	/* the one line written at any level: what the level is, and how to
+	 * change it */
+	setlogmask(LOG_UPTO(LOG_INFO));
+	syslog(LOG_INFO, "log level %s: --log-level, MINIUPNPD_LOG_LEVEL or log_level= sets it",
+	       log_level_name(log_level));
+	setlogmask(LOG_UPTO(log_level));
 
 #ifndef NO_BACKGROUND_NO_PIDFILE
 	if(checkforrunning(pidfilename) < 0)
@@ -2009,6 +2338,16 @@ init(int argc, char * * argv, struct runtime_vars * v)
 		pidfilename = NULL;
 #endif
 
+#ifdef USE_SYSTEMD
+	if (systemd_flag) {
+		int r = sd_notify(0,
+			"STATUS=version " MINIUPNPD_VERSION " starting\n"
+		);
+		if (r > 0)
+			v->systemd_notify = 1;
+	}
+#endif
+
 #ifdef ENABLE_LEASEFILE
 	/*remove(lease_file);*/
 	syslog(LOG_INFO, "Reloading rules from lease file");
@@ -2024,106 +2363,7 @@ init(int argc, char * * argv, struct runtime_vars * v)
 
 	return 0;
 print_usage:
-	fprintf(stderr, "Usage:\n\t"
-	        "%s --version\n\t"
-	        "%s --help\n\t"
-	        "%s "
-#ifndef DISABLE_CONFIG_FILE
-			"[-f config_file] "
-#endif
-			"[-i ext_ifname] "
-#ifdef ENABLE_IPV6
-			"[-I ext_ifname6] [-4] "
-#endif
-			"[-o ext_ip]\n"
-#ifndef MULTIPLE_EXTERNAL_IP
-			"\t\t[-a listening_ip]"
-#else
-			"\t\t[-a listening_ip ext_ip]"
-#endif
-#ifdef ENABLE_HTTPS
-			" [-H https_port]"
-#endif
-			" [-p port] [-d] [-v]"
-#if defined(USE_PF) || defined(USE_IPF)
-			" [-L]"
-#endif
-			" [-U] [-S0]"
-#ifdef ENABLE_NATPMP
-			" [-N]"
-#endif
-			"\n"
-			/*"[-l logfile] " not functionnal */
-			"\t\t[-u uuid] [-s serial] [-m model_number] \n"
-			"\t\t[-t notify_interval] "
-#ifndef NO_BACKGROUND_NO_PIDFILE
-			"[-P pid_filename] "
-#endif
-#ifdef ENABLE_MANUFACTURER_INFO_CONFIGURATION
-			"[-z fiendly_name]"
-#endif
-			"\n\t\t[-B down up] [-w url] [-r clean_ruleset_interval]\n"
-#ifdef USE_PF
-                        "\t\t[-q queue] [-T tag]\n"
-#endif
-#ifdef ENABLE_NFQUEUE
-                        "\t\t[-Q queue] [-n name]\n"
-#endif
-			"\t\t[-A \"permission rule\"] [-b BOOTID]"
-#ifdef IGD_V2
-			" [-1]"
-#endif
-			"\n"
-	        "\nNotes:\n\tThere can be one or several listening_ips.\n"
-	        "\tNotify interval is in seconds. Default is 30 seconds.\n"
-#ifndef NO_BACKGROUND_NO_PIDFILE
-			"\tDefault pid file is '%s'.\n"
-#endif
-			"\tDefault config file is '%s'.\n"
-			"\tWith -d miniupnpd will run as a standard program.\n"
-			"\t-o argument is either an IPv4 address or \"STUN:host[:port]\".\n"
-#ifdef ENABLE_IPV6
-			"\t-4 disable IPv6\n"
-#endif
-#if defined(USE_PF) || defined(USE_IPF)
-			"\t-L sets packet log in pf and ipf on.\n"
-#endif
-			"\t-S0 disable \"secure\" mode so clients can add mappings to other ips\n"
-			"\t-U causes miniupnpd to report system uptime instead "
-			"of daemon uptime.\n"
-#ifdef ENABLE_NATPMP
-#ifdef ENABLE_PCP
-			"\t-N enables NAT-PMP and PCP functionality.\n"
-#else
-			"\t-N enables NAT-PMP functionality.\n"
-#endif
-#endif
-			"\t-B sets bitrates reported by daemon in bits per second.\n"
-			"\t-w sets the presentation url. Default is http address on port 80\n"
-#ifdef USE_PF
-			"\t-q sets the ALTQ queue in pf.\n"
-			"\t-T sets the tag name in pf.\n"
-#endif
-#ifdef ENABLE_NFQUEUE
-			"\t-Q sets the queue number that is used by NFQUEUE.\n"
-			"\t-n sets the name of the interface(s) that packets will arrive on.\n"
-#endif
-			"\t-A use following syntax for permission rules :\n"
-			"\t  (allow|deny) (external port range) ip/mask (internal port range)\n"
-			"\texamples :\n"
-			"\t  \"allow 1024-65535 192.168.1.0/24 1024-65535\"\n"
-			"\t  \"deny 0-65535 0.0.0.0/0 0-65535\"\n"
-			"\t-b sets the value of BOOTID.UPNP.ORG SSDP header\n"
-#ifdef IGD_V2
-			"\t-1 force reporting IGDv1 in rootDesc *use with care*\n"
-#endif
-			"\t-v enables LOG_INFO messages, -vv LOG_DEBUG as well (default with -d)\n"
-			"\t-h / --help prints this help and quits.\n"
-	        "", argv[0], argv[0], argv[0],
-#ifndef NO_BACKGROUND_NO_PIDFILE
-			pidfilename,
-#endif
-			DEFAULT_CONFIG);
+	print_usage(stderr, argv[0]);
 	return 1;
 }
 
@@ -2132,6 +2372,7 @@ print_usage:
 int
 main(int argc, char * * argv)
 {
+	int return_code = 0;
 	int i;
 	int shttpl = -1;	/* socket for HTTP */
 #if defined(V6SOCKETS_ARE_V6ONLY) && defined(ENABLE_IPV6)
@@ -2155,6 +2396,7 @@ main(int argc, char * * argv)
 #endif
 #ifdef ENABLE_NFQUEUE
 	int nfqh = -1;
+	struct nfq_cb_data nfqueue_data;
 #endif
 #ifdef USE_IFACEWATCHER
 	int sifacewatcher = -1;
@@ -2168,6 +2410,7 @@ main(int argc, char * * argv)
 	fd_set readset;	/* for select() */
 	fd_set writeset;
 	struct timeval timeout, timeofday, lasttimeofday = {0, 0};
+	int current_notify_interval;	/* with random variation */
 	int max_fd = -1;
 #ifdef USE_MINIUPNPDCTL
 	int sctl = -1;
@@ -2185,7 +2428,10 @@ main(int argc, char * * argv)
 #endif
 
 	for(i = 0; i < argc; i++) {
-		if(strcmp(argv[i], "version") == 0 || strcmp(argv[i], "--version") == 0) {
+		if(strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+			print_usage(stdout, argv[0]);
+			return 0;
+		} else if(strcmp(argv[i], "version") == 0 || strcmp(argv[i], "--version") == 0) {
 			puts("miniupnpd " MINIUPNPD_VERSION
 #ifdef MINIUPNPD_GIT_REF
 			     " " MINIUPNPD_GIT_REF
@@ -2254,6 +2500,7 @@ main(int argc, char * * argv)
 	memset(&v, 0, sizeof(v));
 	if(init(argc, argv, &v) != 0)
 		return 1;
+	current_notify_interval = gen_current_notify_interval(v.notify_interval);
 #ifdef ENABLE_HTTPS
 	if(init_ssl() < 0)
 		return 1;
@@ -2294,7 +2541,7 @@ main(int argc, char * * argv)
 #endif
 	   ) {
 		syslog(LOG_ERR, "Why did you run me anyway?");
-		return 0;
+		goto shutdown;
 	}
 
 	syslog(LOG_INFO, "version " MINIUPNPD_VERSION " starting%s%sext if %s BOOTID=%u",
@@ -2310,7 +2557,7 @@ main(int argc, char * * argv)
 	       GETFLAG(ENABLEUPNPMASK) ? "UPnP-IGD " : "",
 	       ext_if_name, upnp_bootid);
 #ifdef ENABLE_IPV6
-	if (ext_if_name6 != ext_if_name) {
+	if (strcmp(ext_if_name6, ext_if_name) != 0) {
 		syslog(LOG_INFO, "specific IPv6 ext if %s", ext_if_name6);
 	}
 #endif
@@ -2319,35 +2566,17 @@ main(int argc, char * * argv)
 	{
 		if (update_ext_ip_addr_from_stun(1) != 0) {
 			syslog(LOG_ERR, "Performing STUN failed. EXITING");
-			return 1;
+			return_code = 1;
+			goto shutdown;
 		}
 	}
 	else if (!use_ext_ip_addr)
 	{
-		char if_addr[INET_ADDRSTRLEN];
-		struct in_addr addr;
-		if (getifaddr(ext_if_name, if_addr, INET_ADDRSTRLEN, &addr, NULL) < 0) {
-			syslog(LOG_WARNING, "Cannot get IP address for ext interface %s. Network is down", ext_if_name);
-			disable_port_forwarding = 1;
-		} else if (addr_is_reserved(&addr)) {
-			syslog(LOG_INFO, "Reserved / private IP address %s on ext interface %s: Port forwarding is impossible", if_addr, ext_if_name);
-			syslog(LOG_INFO, "You are probably behind NAT, enable option ext_perform_stun=yes to detect public IP address");
-			syslog(LOG_INFO, "Or use ext_ip= / -o option to declare public IP address");
-			syslog(LOG_INFO, "Public IP address is required by UPnP/PCP/PMP protocols and clients do not work without it");
-			disable_port_forwarding = 1;
-		}
+		update_disable_port_forwarding();
 	}
 
 #ifdef DYNAMIC_OS_VERSION
-	{
-		struct utsname utsname;
-		if (uname(&utsname) < 0) {
-			syslog(LOG_ERR, "uname(): %m");
-			os_version = strdup("unknown");
-		} else {
-			os_version = strdup(utsname.release);
-		}
-	}
+	os_version = get_os_version();
 #endif /* DYNAMIC_OS_VERSION */
 
 	if(GETFLAG(ENABLEUPNPMASK))
@@ -2363,9 +2592,13 @@ main(int argc, char * * argv)
 		if(shttpl < 0)
 		{
 			syslog(LOG_ERR, "Failed to open socket for HTTP. EXITING");
-			return 1;
+			return_code = 1;
+			goto shutdown;
 		}
 		v.port = listen_port;
+#ifdef ENABLE_NFQUEUE
+		nfqueue_data.http_port = listen_port;
+#endif /* ENABLE_NFQUEUE */
 		syslog(LOG_NOTICE, "HTTP listening on port %d", v.port);
 #if defined(V6SOCKETS_ARE_V6ONLY) && defined(ENABLE_IPV6)
 		if(!GETFLAG(IPV6DISABLEDMASK))
@@ -2374,7 +2607,8 @@ main(int argc, char * * argv)
 			if(shttpl_v4 < 0)
 			{
 				syslog(LOG_ERR, "Failed to open socket for HTTP on port %d (IPv4). EXITING", v.port);
-				return 1;
+				return_code = 1;
+				goto shutdown;
 			}
 		}
 #endif /* V6SOCKETS_ARE_V6ONLY */
@@ -2389,16 +2623,21 @@ main(int argc, char * * argv)
 		if(shttpsl < 0)
 		{
 			syslog(LOG_ERR, "Failed to open socket for HTTPS. EXITING");
-			return 1;
+			return_code = 1;
+			goto shutdown;
 		}
 		v.https_port = listen_port;
+#ifdef ENABLE_NFQUEUE
+		nfqueue_data.https_port = listen_port;
+#endif /* ENABLE_NFQUEUE */
 		syslog(LOG_NOTICE, "HTTPS listening on port %d", v.https_port);
 #if defined(V6SOCKETS_ARE_V6ONLY) && defined(ENABLE_IPV6)
 		shttpsl_v4 =  OpenAndConfHTTPSocket(&listen_port, 0);
 		if(shttpsl_v4 < 0)
 		{
 			syslog(LOG_ERR, "Failed to open socket for HTTPS on port %d (IPv4). EXITING", v.https_port);
-			return 1;
+			return_code = 1;
+			goto shutdown;
 		}
 #endif /* V6SOCKETS_ARE_V6ONLY */
 #endif /* ENABLE_HTTPS */
@@ -2423,9 +2662,13 @@ main(int argc, char * * argv)
 			syslog(LOG_NOTICE, "Failed to open socket for receiving SSDP. Trying to use MiniSSDPd");
 			if(SubmitServicesToMiniSSDPD(lan_addrs.lh_first->str, v.port) < 0) {
 				syslog(LOG_ERR, "Failed to connect to MiniSSDPd. EXITING");
-				return 1;
+				return_code = 1;
+				goto shutdown;
 			}
 		}
+#ifdef ENABLE_NFQUEUE
+		nfqueue_data.sudp = sudp;
+#endif /* ENABLE_NFQUEUE */
 #ifdef ENABLE_IPV6
 		if(!GETFLAG(IPV6DISABLEDMASK))
 		{
@@ -2442,8 +2685,31 @@ main(int argc, char * * argv)
 		{
 			syslog(LOG_ERR, "Failed to open sockets for sending SSDP notify "
 		                "messages. EXITING");
-			return 1;
+			return_code = 1;
+			goto shutdown;
 		}
+
+#if defined(UPNP_STRICT) && defined(IGD_V2)
+		/* WANIPConnection:2 Service p9 :
+		 * Upon startup, UPnP IGD DCP MUST broadcast an ssdp:byebye before
+		 * sending the initial ssdp:alive onto the local network. Sending an
+		 * ssdp:byebye as part of the normal start up process for a UPnP
+		 * device ensures that UPnP control points with information about the
+		 * previous device instance will safely discard state information
+		 * about the previous device instance before communicating with the
+		 * new device instance. */
+		if (GETFLAG(ENABLEUPNPMASK))
+		{
+#ifndef ENABLE_IPV6
+			if(SendSSDPGoodbye(snotify, addr_count) < 0)
+#else
+			if(SendSSDPGoodbye(snotify, addr_count * 2) < 0)
+#endif
+			{
+				syslog(LOG_WARNING, "Failed to broadcast good-bye notifications");
+			}
+		}
+#endif /* UPNP_STRICT */
 
 #ifdef USE_IFACEWATCHER
 		/* open socket for kernel notifications about new network interfaces */
@@ -2482,7 +2748,7 @@ main(int argc, char * * argv)
 #endif
 
 #if defined(ENABLE_IPV6) && defined(ENABLE_PCP)
-	if(!GETFLAG(IPV6DISABLEDMASK)) {
+	if(GETFLAG(ENABLENATPMPMASK) && !GETFLAG(IPV6DISABLEDMASK)) {
 		spcp_v6 = OpenAndConfPCPv6Socket();
 	}
 #endif
@@ -2493,11 +2759,12 @@ main(int argc, char * * argv)
 #endif
 
 #ifdef ENABLE_NFQUEUE
-	if ( nfqueue != -1 && n_nfqix > 0) {
-		nfqh = OpenAndConfNFqueue();
+	if (nfqueue != -1 && n_nfqix > 0) {
+		nfqh = OpenAndConfNFqueue(&nfqueue_data);
 		if(nfqh < 0) {
 			syslog(LOG_ERR, "Failed to open fd for NFQUEUE.");
-			return 1;
+			return_code = 1;
+			goto shutdown;
 		} else {
 			syslog(LOG_NOTICE, "Opened NFQUEUE %d",nfqueue);
 		}
@@ -2525,7 +2792,8 @@ main(int argc, char * * argv)
 	/* mcast ? unix ? */
 	if (pledge("stdio inet pf", NULL) < 0) {
 		syslog(LOG_ERR, "pledge(): %m");
-		return 1;
+		return_code = 1;
+		goto shutdown;
 	}
 #endif /* HAS_PLEDGE */
 #ifdef HAS_LIBCAP
@@ -2583,6 +2851,15 @@ main(int argc, char * * argv)
 	}
 #endif /* HAS_LIBCAP_NG */
 
+#ifdef USE_SYSTEMD
+	if (v.systemd_notify) {
+		upnp_update_status();
+		sd_notify(0,
+			"READY=1\n"
+		);
+	}
+#endif
+
 	/* main loop */
 	while(!quitting)
 	{
@@ -2614,24 +2891,7 @@ main(int argc, char * * argv)
 			}
 			else if (!use_ext_ip_addr)
 			{
-				char if_addr[INET_ADDRSTRLEN];
-				struct in_addr addr;
-				if (getifaddr(ext_if_name, if_addr, INET_ADDRSTRLEN, &addr, NULL) < 0) {
-					syslog(LOG_WARNING, "Cannot get IP address for ext interface %s. Network is down", ext_if_name);
-					disable_port_forwarding = 1;
-				} else {
-					int reserved = addr_is_reserved(&addr);
-					if (!disable_port_forwarding && reserved) {
-						syslog(LOG_INFO, "Reserved / private IP address %s on ext interface %s: Port forwarding is impossible", if_addr, ext_if_name);
-						syslog(LOG_INFO, "You are probably behind NAT, enable option ext_perform_stun=yes to detect public IP address");
-						syslog(LOG_INFO, "Or use ext_ip= / -o option to declare public IP address");
-						syslog(LOG_INFO, "Public IP address is required by UPnP/PCP/PMP protocols and clients do not work without it");
-						disable_port_forwarding = 1;
-					} else if (disable_port_forwarding && !reserved) {
-						syslog(LOG_INFO, "Public IP address %s on ext interface %s: Port forwarding is enabled", if_addr, ext_if_name);
-						disable_port_forwarding = 0;
-					}
-				}
+				update_disable_port_forwarding();
 			}
 #ifdef ENABLE_NATPMP
 			if(GETFLAG(ENABLENATPMPMASK))
@@ -2660,13 +2920,13 @@ main(int argc, char * * argv)
 		if(upnp_gettimeofday(&timeofday) < 0)
 		{
 			syslog(LOG_ERR, "gettimeofday(): %m");
-			timeout.tv_sec = v.notify_interval;
+			timeout.tv_sec = current_notify_interval;
 			timeout.tv_usec = 0;
 		}
 		else
 		{
 			/* the comparaison is not very precise but who cares ? */
-			if(timeofday.tv_sec >= (lasttimeofday.tv_sec + v.notify_interval))
+			if(timeofday.tv_sec >= (lasttimeofday.tv_sec + current_notify_interval))
 			{
 				if (GETFLAG(ENABLEUPNPMASK))
 					SendSSDPNotifies2(snotify,
@@ -2675,13 +2935,14 @@ main(int argc, char * * argv)
 					              (unsigned short)v.https_port,
 #endif
 				                  v.notify_interval << 1);
+				current_notify_interval = gen_current_notify_interval(v.notify_interval);
 				memcpy(&lasttimeofday, &timeofday, sizeof(struct timeval));
-				timeout.tv_sec = v.notify_interval;
+				timeout.tv_sec = current_notify_interval;
 				timeout.tv_usec = 0;
 			}
 			else
 			{
-				timeout.tv_sec = lasttimeofday.tv_sec + v.notify_interval
+				timeout.tv_sec = lasttimeofday.tv_sec + current_notify_interval
 				                 - timeofday.tv_sec;
 				if(timeofday.tv_usec > lasttimeofday.tv_usec)
 				{
@@ -2951,17 +3212,29 @@ main(int argc, char * * argv)
 			/*syslog(LOG_DEBUG, "sctl!");*/
 			s = accept(sctl, (struct sockaddr *)&clientname,
 			           &clientnamelen);
-			syslog(LOG_DEBUG, "sctl! : '%s'", clientname.sun_path);
-			tmp = malloc(sizeof(struct ctlelem));
-			if (tmp == NULL)
+			if (s < 0)
 			{
-				syslog(LOG_ERR, "Unable to allocate memory for ctlelem in main()");
+				syslog(LOG_ERR, "accept(sctl) failed: %m");
+			}
+			else if (s >= FD_SETSIZE)
+			{
+				syslog(LOG_ERR, "fd %d >= FD_SETSIZE (unix socket), closing", s);
 				close(s);
 			}
 			else
 			{
-				tmp->socket = s;
-				LIST_INSERT_HEAD(&ctllisthead, tmp, entries);
+				syslog(LOG_DEBUG, "sctl! : '%s'", clientname.sun_path);
+				tmp = malloc(sizeof(struct ctlelem));
+				if (tmp == NULL)
+				{
+					syslog(LOG_ERR, "Unable to allocate memory for ctlelem in main()");
+					close(s);
+				}
+				else
+				{
+					tmp->socket = s;
+					LIST_INSERT_HEAD(&ctllisthead, tmp, entries);
+				}
 			}
 		}
 #endif
@@ -2974,11 +3247,13 @@ main(int argc, char * * argv)
 		{
 			if((snatpmp[i] >= 0) && FD_ISSET(snatpmp[i], &readset))
 			{
-				unsigned char msg_buff[PCP_MAX_LEN];
+				/* Keep one byte beyond the protocol limit so truncated UDP datagrams
+				 * are still recognized as oversized PCP requests. */
+				unsigned char msg_buff[PCP_MAX_LEN + 1];
 				struct sockaddr_in senderaddr;
 				socklen_t senderaddrlen;
 				int len;
-				memset(msg_buff, 0, PCP_MAX_LEN);
+				memset(msg_buff, 0, sizeof(msg_buff));
 				senderaddrlen = sizeof(senderaddr);
 				len = ReceiveNATPMPOrPCPPacket(snatpmp[i],
 				                               (struct sockaddr *)&senderaddr,
@@ -3036,12 +3311,12 @@ main(int argc, char * * argv)
 		/* in IPv6, only PCP is supported, not NAT-PMP */
 		if(spcp_v6 >= 0 && FD_ISSET(spcp_v6, &readset))
 		{
-			unsigned char msg_buff[PCP_MAX_LEN];
+			unsigned char msg_buff[PCP_MAX_LEN + 1];
 			struct sockaddr_in6 senderaddr;
 			socklen_t senderaddrlen;
 			struct sockaddr_in6 receiveraddr;
 			int len;
-			memset(msg_buff, 0, PCP_MAX_LEN);
+			memset(msg_buff, 0, sizeof(msg_buff));
 			senderaddrlen = sizeof(senderaddr);
 			len = ReceiveNATPMPOrPCPPacket(spcp_v6,
 			                               (struct sockaddr *)&senderaddr,
@@ -3159,10 +3434,26 @@ main(int argc, char * * argv)
 			e = next;
 		}
 
+#ifdef USE_SYSTEMD
+		if (v.systemd_notify) {
+			upnp_update_status();
+		}
+#endif
+
 	}	/* end of main loop */
 
 shutdown:
+
 	syslog(LOG_NOTICE, "shutting down MiniUPnPd");
+#ifdef USE_SYSTEMD
+	if (v.systemd_notify) {
+		sd_notify(0,
+			"STATUS=version " MINIUPNPD_VERSION " shutting down\n"
+			"STOPPING=1\n"
+		);
+	}
+#endif
+
 	/* send good-bye */
 	if (GETFLAG(ENABLEUPNPMASK))
 	{
@@ -3275,6 +3566,5 @@ shutdown:
 	free(os_version);
 #endif
 	closelog();
-	return 0;
+	return return_code;
 }
-

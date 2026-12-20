@@ -1,13 +1,14 @@
-/* $Id: upnputils.c,v 1.12 2018/03/13 10:25:20 nanard Exp $ */
+/* $Id: upnputils.c,v 1.16 2025/04/21 22:56:49 nanard Exp $ */
 /* MiniUPnP project
- * http://miniupnp.free.fr/ or http://miniupnp.tuxfamily.org/
- * (c) 2006-2018 Thomas Bernard
+ * http://miniupnp.free.fr/ or https://miniupnp.tuxfamily.org/
+ * (c) 2006-2026 Thomas Bernard
  * This software is subject to the conditions detailed
  * in the LICENCE file provided within the distribution */
 
 #include "config.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
@@ -17,11 +18,16 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#ifdef IGD_V2
+/* used in is_hostname() */
+#include <regex.h>
+#endif
 #ifdef AF_LINK
 #include <net/if_dl.h>
 #endif
 #include <errno.h>
 
+#include "config.h"
 #include "upnputils.h"
 #include "upnpglobalvars.h"
 #ifdef ENABLE_IPV6
@@ -185,6 +191,11 @@ get_lan_for_peer(const struct sockaddr * peer)
 	return lan_addr;
 }
 
+/* Note : clock_gettime() is POSIX
+ * It is available in standard C library (libc, -lc), since glibc 2.17
+ * Before glibc 2.17, Real-time library (librt, -lrt)
+ * In libc on OpenBSD / FreeBSD / etc. */
+
 time_t upnp_time(void)
 {
 #if defined(CLOCK_MONOTONIC_FAST) || defined(CLOCK_MONOTONIC)
@@ -236,3 +247,95 @@ int upnp_gettimeofday(struct timeval * tv)
 	return gettimeofday(tv, NULL);
 #endif
 }
+
+int
+proto_atoi(const char * protocol)
+{
+	if(strcasecmp(protocol, "UDP") == 0)
+		return IPPROTO_UDP;
+	else if(strcasecmp(protocol, "TCP") == 0)
+		return IPPROTO_TCP;
+#ifdef ENABLE_UDPLITE
+#ifdef IPPROTO_UDPLITE
+	else if(strcasecmp(protocol, "UDPLITE") == 0)
+		return IPPROTO_UDPLITE;
+#else
+#error "ENABLE_UDPLITE is defined but IPPROTO_UDPLITE is not"
+#endif /* IPPROTO_UDPLITE */
+#endif /* ENABLE_UDPLITE */
+	return -1;	/* unknown */
+}
+
+const char *
+proto_itoa(int proto)
+{
+	const char * protocol;
+	switch(proto) {
+	case IPPROTO_UDP:
+		protocol = "UDP";
+		break;
+	case IPPROTO_TCP:
+		protocol = "TCP";
+		break;
+#if defined(IPPROTO_UDPLITE) && defined(ENABLE_UDPLITE)
+	case IPPROTO_UDPLITE:
+		protocol = "UDPLITE";
+		break;
+#endif /* IPPROTO_UDPLITE */
+	default:
+		protocol = "*UNKNOWN*";
+	}
+	return protocol;
+}
+
+#ifdef IGD_V2
+int
+is_hostname(const char * name)
+{
+	/* compiled once, kept for the life of the process */
+	static regex_t re;
+	static int compiled = 0;
+	size_t len = strlen(name);
+	int r;
+
+	if (len > 0 && name[len - 1] == '.')
+		len--;
+	if (len > 253)
+		return 0;
+	if (!compiled)
+	{
+		char errbuf[128];
+		r = regcomp(&re, "^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)*"
+		            "[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.?$",
+		            REG_EXTENDED | REG_NOSUB);
+		if (r != 0)
+		{
+			regerror(r, &re, errbuf, sizeof(errbuf));
+			syslog(LOG_ERR, "is_hostname(): regcomp() failed: %s", errbuf);
+			return 0;
+		}
+		compiled = 1;
+	}
+	return regexec(&re, name, 0, NULL, 0) == 0;
+}
+#endif
+
+#ifdef NO_STRNDUP
+char * strndup_impl(const char * str, size_t len)
+{
+	size_t str_len;
+	char * p;
+
+	if (str == NULL)
+		return NULL;
+	str_len = strlen(str);
+	if (str_len < len)
+		len = str_len;
+	p = malloc(len + 1);
+	if (p == NULL)
+		return NULL;
+	memcpy(p, str, len);
+	p[len] = '\0';
+	return p;
+}
+#endif /* NO_STRNDUP */

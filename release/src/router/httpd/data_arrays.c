@@ -224,14 +224,26 @@ ej_get_upnp_array(int eid, webs_t wp, int argc, char_t **argv)
 
 	while (fgets(line, sizeof(line), fp) != NULL)
 	{
-		if (sscanf(line,
-			"%3[^:]:"
-			"%5[^:]:"
-			"%15[^:]:"
-			"%5[^:]:"
-			"%14[^:]:"
-			"%199[^\n]",
-			proto, eport, iaddr, iport, timestamp, desc) < 6) continue;
+		struct in_addr addr;
+		char *p, *q;
+		int n = 0;
+
+		/* PROTO:EPORT:IADDR:IPORT:TIMESTAMP:DESC (miniupnpd built without
+		 * SUPPORT_REMOTEHOST, as 2.3.6 was here) or
+		 * PROTO:EPORT:RHOST:IADDR:IPORT:TIMESTAMP:DESC (with it, as 2.3.14),
+		 * where RHOST is empty for a wildcard remote host. */
+		if (sscanf(line, "%3[^:]:%5[^:]:%n", proto, eport, &n) < 2 || n == 0)
+			continue;
+		p = line + n;
+		q = strchr(p, ':');
+		if (q != NULL && q - p <= 15 &&
+		    sscanf(q + 1, "%15[^:]:%5[^:]:%14[^:]:%199[^\n]",
+			   iaddr, iport, timestamp, desc) == 4 &&
+		    inet_pton(AF_INET, iaddr, &addr) == 1)
+			;	/* RHOST skipped */
+		else if (sscanf(p, "%15[^:]:%5[^:]:%14[^:]:%199[^\n]",
+				iaddr, iport, timestamp, desc) < 4)
+			continue;
 
 		if (str_escape_quotes(desc2, desc, sizeof(desc2)) == 0)
 			strlcpy(desc2, desc, sizeof(desc2));

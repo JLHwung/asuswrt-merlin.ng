@@ -1,8 +1,8 @@
-/* $Id: upnpredirect.c,v 1.100 2024/03/19 23:34:58 nanard Exp $ */
+/* $Id: upnpredirect.c,v 1.102 2025/04/12 23:14:31 nanard Exp $ */
 /* vim: tabstop=4 shiftwidth=4 noexpandtab
  * MiniUPnP project
  * http://miniupnp.free.fr/ or https://miniupnp.tuxfamily.org/
- * (c) 2006-2024 Thomas Bernard
+ * (c) 2006-2026 Thomas Bernard
  * This software is subject to the conditions detailed
  * in the LICENCE file provided within the distribution */
 
@@ -51,48 +51,10 @@
 #define PRIu64 "llu"
 #endif
 
-/* proto_atoi()
- * convert the string "UDP" or "TCP" to IPPROTO_UDP and IPPROTO_UDP */
-static int
-proto_atoi(const char * protocol)
-{
-	int proto = IPPROTO_TCP;
-	if(strcasecmp(protocol, "UDP") == 0)
-		proto = IPPROTO_UDP;
-#ifdef IPPROTO_UDPLITE
-	else if(strcasecmp(protocol, "UDPLITE") == 0)
-		proto = IPPROTO_UDPLITE;
-#endif /* IPPROTO_UDPLITE */
-	return proto;
-}
-
-/* proto_itoa()
- * convert IPPROTO_UDP, IPPROTO_UDP, etc. to "UDP", "TCP" */
-static const char *
-proto_itoa(int proto)
-{
-	const char * protocol;
-	switch(proto) {
-	case IPPROTO_UDP:
-		protocol = "UDP";
-		break;
-	case IPPROTO_TCP:
-		protocol = "TCP";
-		break;
-#ifdef IPPROTO_UDPLITE
-	case IPPROTO_UDPLITE:
-		protocol = "UDPLITE";
-		break;
-#endif /* IPPROTO_UDPLITE */
-	default:
-		protocol = "*UNKNOWN*";
-	}
-	return protocol;
-}
-
 #ifdef ENABLE_LEASEFILE
 static int
-lease_file_add(unsigned short eport,
+lease_file_add(const char * rhost,
+               unsigned short eport,
                const char * iaddr,
                unsigned short iport,
                int proto,
@@ -118,9 +80,33 @@ lease_file_add(unsigned short eport,
 #endif
 	}
 
-	fprintf(fd, "%s:%hu:%s:%hu:%u:%s\n",
+#ifdef SUPPORT_REMOTEHOST
+	/* PROTO:eport:rhost:iaddr:iport:timestamp:desc */
+	fprintf(fd, "%s:%hu:",
+	        proto_itoa(proto), eport);
+	if(rhost != NULL) {
+		while(*rhost) {
+			if(*rhost >= ' ' && *rhost != ':')
+				fputc(*rhost, fd);
+			rhost++;
+		}
+	}
+	fprintf(fd, ":%s:%hu:%u:",
+	        iaddr, iport,
+	        timestamp);
+#else
+	/* PROTO:eport:iaddr:iport:timestamp:desc */
+	fprintf(fd, "%s:%hu:%s:%hu:%u:",
 	        proto_itoa(proto), eport, iaddr, iport,
-	        timestamp, desc);
+	        timestamp);
+#endif /* SUPPORT_REMOTEHOST */
+	while(*desc) {
+		/* skip non-printable characters, including CR and LF */
+		if (*desc >= ' ')
+			fputc(*desc, fd);
+		desc++;
+	}
+	fputc('\n', fd);
 	fclose(fd);
 
 	return 0;
@@ -151,8 +137,11 @@ lease_file_remove(unsigned short eport, int proto)
 		return 0;
 	}
 
-	snprintf( str, sizeof(str), "%s:%u", proto_itoa(proto), eport);
-	str_size = strlen(str);
+	str_size = snprintf(str, sizeof(str), "%s:%u:", proto_itoa(proto), eport);
+	if (str_size >= (int)sizeof(str)) {
+		str_size = sizeof(str) - 1;
+		syslog(LOG_WARNING, "%s:%u: truncated to %s", proto_itoa(proto), eport, str);
+	}
 
 	tmp = mkstemp(tmpfilename);
 	if (tmp==-1) {
@@ -186,7 +175,7 @@ lease_file_remove(unsigned short eport, int proto)
 /* reload_from_lease_file()
  * read lease_file and add the rules contained
  */
-int reload_from_lease_file()
+int reload_from_lease_file(void)
 {
 	FILE * fd;
 	char * p;
@@ -194,14 +183,14 @@ int reload_from_lease_file()
 	char * proto;
 	char * iaddr;
 	char * desc;
-	char * rhost;
+	char * rhost = NULL;
 	unsigned int leaseduration;
 	unsigned int timestamp;
 	time_t current_time;
 #ifndef LEASEFILE_USE_REMAINING_TIME
 	time_t current_unix_time;
 #endif
-	char line[128];
+	char line[320];
 	int r;
 
 	if(!lease_file) return -1;
@@ -227,13 +216,21 @@ int reload_from_lease_file()
 			continue;
 		}
 		*(p++) = '\0';
+		eport = (unsigned short)atoi(p);
+#ifdef SUPPORT_REMOTEHOST
+		p = strchr(p, ':');
+		if(!p) {
+			syslog(LOG_ERR, "unrecognized data in lease file");
+			continue;
+		}
+		rhost = ++p;
+#endif /* SUPPORT_REMOTEHOST */
 		iaddr = strchr(p, ':');
 		if(!iaddr) {
 			syslog(LOG_ERR, "unrecognized data in lease file");
 			continue;
 		}
 		*(iaddr++) = '\0';
-		eport = (unsigned short)atoi(p);
 		p = strchr(iaddr, ':');
 		if(!p) {
 			syslog(LOG_ERR, "unrecognized data in lease file");
@@ -247,14 +244,13 @@ int reload_from_lease_file()
 			continue;
 		}
 		*(p++) = '\0';
+		timestamp = (unsigned int)strtoul(p, NULL, 10);
 		desc = strchr(p, ':');
 		if(!desc) {
 			syslog(LOG_ERR, "unrecognized data in lease file");
 			continue;
 		}
 		*(desc++) = '\0';
-		/*timestamp = (unsigned int)atoi(p);*/
-		timestamp = (unsigned int)strtoul(p, NULL, 10);
 		/* trim description */
 		while(isspace(*desc))
 			desc++;
@@ -270,7 +266,8 @@ int reload_from_lease_file()
 			timestamp += current_time;	/* convert to our time */
 #else
 			if(timestamp <= (unsigned int)current_unix_time) {
-				syslog(LOG_NOTICE, "already expired lease in lease file");
+				syslog(LOG_NOTICE, "already expired lease in lease file (%hu=>%s:%hu %s)",
+				       eport, iaddr, iport, proto);
 				continue;
 			} else {
 				leaseduration = timestamp - current_unix_time;
@@ -280,14 +277,13 @@ int reload_from_lease_file()
 		} else {
 			leaseduration = 0;	/* default value */
 		}
-		rhost = NULL;
 		r = upnp_redirect(rhost, eport, iaddr, iport, proto, desc, leaseduration);
 		if(r == -1) {
 			syslog(LOG_ERR, "Failed to redirect %hu -> %s:%hu protocol %s",
 			       eport, iaddr, iport, proto);
 		} else if(r == -2) {
 			/* Add the redirection again to the lease file */
-			lease_file_add(eport, iaddr, iport, proto_atoi(proto),
+			lease_file_add(rhost, eport, iaddr, iport, proto_atoi(proto),
 			               desc, timestamp);
 		}
 	}
@@ -315,7 +311,7 @@ void lease_file_rewrite(void)
 		                              rhost, sizeof(rhost), &timestamp,
 		                              0, 0) < 0)
 			break;
-		if(lease_file_add(eport, iaddr, iport, proto, desc, timestamp) < 0)
+		if(lease_file_add(rhost, eport, iaddr, iport, proto, desc, timestamp) < 0)
 			break;
 	}
 }
@@ -324,7 +320,7 @@ void lease_file_rewrite(void)
 
 /* upnp_redirect()
  * calls OS/fw dependent implementation of the redirection.
- * protocol should be the string "TCP" or "UDP"
+ * protocol should be the string "TCP" or "UDP" (or "UDPLITE" if supported)
  * returns: 0 on success
  *          -1 failed to redirect
  *          -2 already redirected
@@ -345,6 +341,10 @@ upnp_redirect(const char * rhost, unsigned short eport,
 	unsigned int timestamp;
 
 	proto = proto_atoi(protocol);
+	if(proto < 0) {
+		syslog(LOG_WARNING, "unknown protocol : \"%s\"", protocol);
+		return -1;
+	}
 	if(inet_aton(iaddr, &address) <= 0) {
 		syslog(LOG_ERR, "inet_aton(%s) FAILED", iaddr);
 		return -1;
@@ -412,7 +412,7 @@ upnp_redirect(const char * rhost, unsigned short eport,
 #ifdef ENABLE_LEASEFILE
 			if(r == 0) {
 				lease_file_remove(eport, proto);
-				lease_file_add(eport, iaddr, iport, proto, desc, timestamp);
+				lease_file_add(rhost, eport, iaddr, iport, proto, desc, timestamp);
 			}
 #endif /* ENABLE_LEASEFILE */
 			return r;
@@ -452,7 +452,7 @@ upnp_redirect_internal(const char * rhost, unsigned short eport,
 	}
 
 #ifdef ENABLE_LEASEFILE
-	lease_file_add( eport, iaddr, iport, proto, desc, timestamp);
+	lease_file_add(rhost, eport, iaddr, iport, proto, desc, timestamp);
 #endif
 /*	syslog(LOG_INFO, "creating pass rule to %s:%hu protocol %s for: %s",
 		iaddr, iport, protocol, desc);*/
@@ -486,15 +486,19 @@ upnp_get_redirection_infos(unsigned short eport, const char * protocol,
                            char * rhost, int rhostlen,
                            unsigned int * leaseduration)
 {
+	int proto;
 	int r;
 	unsigned int timestamp;
 	time_t current_time;
 
+	proto = proto_atoi(protocol);
+	if(proto < 0)	/* protocol unknown */
+		return -1;
 	if(desc && (desclen > 0))
 		desc[0] = '\0';
 	if(rhost && (rhostlen > 0))
 		rhost[0] = '\0';
-	r = get_redirect_rule(ext_if_name, eport, proto_atoi(protocol),
+	r = get_redirect_rule(ext_if_name, eport, proto,
 	                      iaddr, iaddrlen, iport, desc, desclen,
 	                      rhost, rhostlen, &timestamp,
 	                      0, 0);
@@ -539,14 +543,62 @@ upnp_get_redirection_infos_by_index(int index,
 		                 : 0;
 		if(proto == IPPROTO_TCP)
 			memcpy(protocol, "TCP", 4);
-#ifdef IPPROTO_UDPLITE
+#if defined(IPPROTO_UDPLITE) && defined(ENABLE_UDPLITE)
 		else if(proto == IPPROTO_UDPLITE)
 			memcpy(protocol, "UDPLITE", 8);
 #endif /* IPPROTO_UDPLITE */
-		else
+		else if(proto == IPPROTO_UDP)
 			memcpy(protocol, "UDP", 4);
+		else	/* protocol is char[8] in callers: "*UNKNOWN*" won't fit */
+			memcpy(protocol, "*UNKWN*", 8);
 		return 0;
 	}
+}
+
+int
+upnp_get_redirection_infos_by_ituple(unsigned short iport,
+                                     const char * iaddr, int proto,
+                                     unsigned short * eport,
+                                     char * desc, int desclen,
+                                     char * rhost, int rhostlen,
+                                     unsigned int * leaseduration)
+{
+	/* that is a default implementation, iterating all rules */
+	int index;
+
+	for(index = 0; ; index++) {
+		unsigned short other_iport = 0;
+		int other_proto = 0;
+		char other_iaddr[16] = "";
+		unsigned int timestamp;
+
+		if(get_redirect_rule_by_index(index, 0/*ifname*/, eport,
+		                              other_iaddr, sizeof(other_iaddr),
+		                              &other_iport, &other_proto,
+		                              desc, desclen,
+		                              rhost, rhostlen, &timestamp,
+		                              0, 0) < 0)
+			break;
+		if(other_proto == proto && other_iport == iport &&
+		   strcmp(other_iaddr, iaddr) == 0) {
+			/* found it ! */
+			if(leaseduration) {
+				time_t current_time = upnp_time();
+				*leaseduration = (timestamp > (unsigned int)current_time)
+				                 ? (timestamp - current_time)
+				                 : 0;
+			}
+			return 0;
+		}
+	}
+	/* not found */
+	if(index > 0) {
+		/* clean the mess */
+		*eport = 0;
+		if(desc) desc[0] = '\0';
+		if(rhost) rhost[0] = '\0';
+	}
+	return -1;
 }
 
 /* called from natpmp.c too */
@@ -563,7 +615,7 @@ _upnp_delete_redir(unsigned short eport, int proto)
 	delete_filter_rule(ext_if_name, eport, proto);
 #endif
 #ifdef ENABLE_LEASEFILE
-	lease_file_remove( eport, proto);
+	lease_file_remove(eport, proto);
 #endif
 
 #ifdef ENABLE_EVENTS
@@ -575,8 +627,14 @@ _upnp_delete_redir(unsigned short eport, int proto)
 int
 upnp_delete_redirection(unsigned short eport, const char * protocol)
 {
+	int proto;
 	syslog(LOG_INFO, "removing redirect rule port %hu %s", eport, protocol);
-	return _upnp_delete_redir(eport, proto_atoi(protocol));
+	proto = proto_atoi(protocol);
+	if (proto < 0) {
+		syslog(LOG_WARNING, "upnp_delete_redirection: unsupported protocol \"%s\"", protocol);
+		return -1;
+	}
+	return _upnp_delete_redir(eport, proto);
 }
 
 /* upnp_get_portmapping_number_of_entries() */
@@ -744,13 +802,16 @@ unsigned short *
 upnp_get_portmappings_in_range(unsigned short startport,
                                unsigned short endport,
                                const char * protocol,
+                               in_addr_t iaddr,
                                unsigned int * number)
 {
 	int proto;
 	proto = proto_atoi(protocol);
+	if(proto<0)
+		return NULL;
 	if(!number)
 		return NULL;
-	return get_portmappings_in_range(startport, endport, proto, number);
+	return get_portmappings_in_range(startport, endport, proto, iaddr, number);
 }
 
 /* stuff for miniupnpdctl */

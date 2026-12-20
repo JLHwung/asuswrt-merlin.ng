@@ -1,8 +1,8 @@
-/* $Id: upnpsoap.c,v 1.165 2023/06/26 23:15:56 nanard Exp $ */
+/* $Id: upnpsoap.c,v 1.169 2025/04/06 22:30:26 nanard Exp $ */
 /* vim: tabstop=4 shiftwidth=4 noexpandtab
  * MiniUPnP project
  * http://miniupnp.free.fr/ or https://miniupnp.tuxfamily.org/
- * (c) 2006-2024 Thomas Bernard
+ * (c) 2006-2026 Thomas Bernard
  * This software is subject to the conditions detailed
  * in the LICENCE file provided within the distribution */
 
@@ -41,6 +41,73 @@
 #include <nvgfn.h>
 #endif
 
+/* Make *r_host an IPv4 address: the wildcard (NULL, empty or "*") and an
+ * IPv4 address stay as they are, a host name is resolved into buf and
+ * *r_host points to buf (WANIPConnection:2 2.3.17). -1 if *r_host is none
+ * of these, or does not resolve. The lookup blocks, as for NewInternalClient. Without
+ * SUPPORT_REMOTEHOST the backend ignores the remote host, so a name is
+ * not resolved. */
+static int remote_host_address(const char ** r_host, char * buf, size_t len)
+{
+	struct in_addr addr;
+#if defined(SUPPORT_REMOTEHOST) && defined(IGD_V2)
+	struct addrinfo hints;
+	struct addrinfo * ai;
+	int err;
+#endif
+
+	/* in both WANIPConnection:1 and WANIPConnection:2 Service
+	 * RemoteHost wildcard it the empty string.
+	 * We add support of "*" as wildcard if strict mode is disabled */
+	if (*r_host == NULL || (*r_host)[0] == '\0' ||
+#ifndef UPNP_STRICT
+	    strcmp(*r_host, "*") == 0 ||
+#endif /* UPNP_STRICT */
+	    inet_pton(AF_INET, *r_host, &addr) == 1)
+		return 0;
+#ifndef IGD_V2
+	/* no hostname is allowed in IGD v1 / WANIPConnection:1 */
+	UNUSED(buf);
+	UNUSED(len);
+	return -1;
+#else
+	/* IDG_V2
+	 * in WANIPConnection:2 Service 2.3.17 RemoteHost :
+	 * This variable represents the source of inbound IP packets.
+	 * This variable can contain a host name or a standard IPv4 address
+	 * representation. This state variable MUST be formatted as:
+	 * - a domain name of a network host like it is defined in [RFC 1035],
+	 * - or as a set of four decimal digit groups separated by "." as
+	 *   defined in [RFC 3986],
+	 * - or an empty string.
+	 * This will be a wildcard in most cases (an empty string).
+	 * In version 2.0, NAT vendors are REQUIRED to support non-wildcarded IP
+	 * addresses in addition to wildcards.  */
+	if (!is_hostname(*r_host))
+		return -1;
+#ifdef SUPPORT_REMOTEHOST
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	err = getaddrinfo(*r_host, NULL, &hints, &ai);
+	if (err != 0)
+	{
+		syslog(LOG_WARNING, "getaddrinfo(%s) : %s", *r_host, gai_strerror(err));
+		return -1;
+	}
+	/* take the 1st IPv4 address */
+	inet_ntop(AF_INET, &((struct sockaddr_in *)ai->ai_addr)->sin_addr, buf, len);
+	freeaddrinfo(ai);
+	syslog(LOG_INFO, "resolved '%s' to '%s'", *r_host, buf);
+	*r_host = buf;
+	return 0;
+#else
+	UNUSED(buf);
+	UNUSED(len);
+	return 0;
+#endif
+#endif
+}
+
 /* utility function */
 static int is_numeric(const char * s)
 {
@@ -50,6 +117,29 @@ static int is_numeric(const char * s)
 	}
 	return 1;
 }
+
+#ifdef ENABLE_PCP
+/**
+ * Hide the PCP nonce value from the description returned to clients
+ */
+void hide_pcp_nonce(char * desc)
+{
+	int i;
+	if (desc == NULL) return;
+	/* format is "PCP %s %08x%08x%08x" */
+	if (*desc++ != 'P') return;
+	if (*desc++ != 'C') return;
+	if (*desc++ != 'P') return;
+	if (*desc++ != ' ') return;
+	/* skip the op code */
+	while (*desc >= 'A' && *desc <= 'Z') desc++;
+	if (*desc++ != ' ') return;
+	for (i = 0; i < 24; i++) {
+		if (desc[i] == '\0') return;
+		desc[i] = 'x';	/* replace nonce with 'x' characters */
+	}
+}
+#endif
 
 static void
 BuildSendAndCloseSoapResp(struct upnphttp * h,
@@ -106,6 +196,12 @@ GetConnectionTypeInfo(struct upnphttp * h, const char * action, const char * ns)
 
 	bodylen = snprintf(body, sizeof(body), resp,
 	         action, ns, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -135,6 +231,12 @@ GetTotalBytesSent(struct upnphttp * h, const char * action, const char * ns)
 #else /* UPNP_STRICT */
              r<0?0:data.obytes, action);
 #endif /* UPNP_STRICT */
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -166,6 +268,12 @@ GetTotalBytesReceived(struct upnphttp * h, const char * action, const char * ns)
 #else /* UPNP_STRICT */
 	         r<0?0:data.ibytes, action);
 #endif /* UPNP_STRICT */
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -192,6 +300,12 @@ GetTotalPacketsSent(struct upnphttp * h, const char * action, const char * ns)
 #else /* UPNP_STRICT */
 	         r<0?0:data.opackets, action);
 #endif /* UPNP_STRICT */
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -218,6 +332,12 @@ GetTotalPacketsReceived(struct upnphttp * h, const char * action, const char * n
 #else /* UPNP_STRICT */
 	         r<0?0:data.ipackets, action);
 #endif /* UPNP_STRICT */
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -259,6 +379,12 @@ GetCommonLinkProperties(struct upnphttp * h, const char * action, const char * n
 	    wan_access_type,
 	    upstream_bitrate, downstream_bitrate,
 	    status, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -286,6 +412,12 @@ GetStatusInfo(struct upnphttp * h, const char * action, const char * ns)
 	bodylen = snprintf(body, sizeof(body), resp,
 		action, ns, /*SERVICE_TYPE_WANIPC,*/
 		status, (long)uptime, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -320,6 +452,12 @@ GetNATRSIPStatus(struct upnphttp * h, const char * action, const char * ns)
 	bodylen = snprintf(body, sizeof(body), resp,
 		action, ns, /*SERVICE_TYPE_WANIPC,*/
 		action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -353,8 +491,12 @@ GetExternalIPAddress(struct upnphttp * h, const char * action, const char * ns)
 				ext_if_name);
 			ext_ip_addr[0] = '\0';
 		} else if (addr_is_reserved(&addr)) {
-			syslog(LOG_NOTICE, "private/reserved address %s is not suitable for external IP", ext_ip_addr);
-			ext_ip_addr[0] = '\0';
+			if (GETFLAG(ALLOWPRIVATEIPV4MASK)) {
+				syslog(LOG_WARNING, "IGNORED : private/reserved address %s is not suitable for external IP", ext_ip_addr);
+			} else {
+				syslog(LOG_NOTICE, "private/reserved address %s is not suitable for external IP", ext_ip_addr);
+				ext_ip_addr[0] = '\0';
+			}
 		}
 	}
 #else
@@ -384,6 +526,12 @@ GetExternalIPAddress(struct upnphttp * h, const char * action, const char * ns)
 	bodylen = snprintf(body, sizeof(body), resp,
 	              action, ns, /*SERVICE_TYPE_WANIPC,*/
 				  ext_ip_addr, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -407,7 +555,8 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	char * int_ip, * int_port, * ext_port, * protocol, * desc;
 	char * leaseduration_str;
 	unsigned int leaseduration;
-	char * r_host;
+	const char * r_host;
+	char rhost_ip[INET_ADDRSTRLEN];
 	unsigned short iport, eport;
 
 	struct hostent *hp; /* getbyhostname() */
@@ -425,7 +574,7 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	if (!int_ip || int_ip[0] == '\0')
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 #endif
@@ -435,14 +584,20 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	r_host = GetValueFromNameValueList(&data, "NewRemoteHost");
 #ifndef SUPPORT_REMOTEHOST
 #ifdef UPNP_STRICT
-	if (r_host && (r_host[0] != '\0') && (0 != strcmp(r_host, "*")))
+	if (r_host && (r_host[0] != '\0'))
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 726, "RemoteHostOnlySupportsWildcard");
+		SoapError(h, UPNP_ERR_726_REMOTE_HOST_ONLY_SUPPORTS_WILDCARD);
 		return;
 	}
 #endif
 #endif
+	if (remote_host_address(&r_host, rhost_ip, sizeof(rhost_ip)) < 0)
+	{
+		ClearNameValueList(&data);
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
+		return;
+	}
 
 #ifndef UPNP_STRICT
 	/* if <NewInternalClient> arg is empty, use client address
@@ -472,7 +627,7 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 		{
 			syslog(LOG_ERR, "Failed to convert hostname '%s' to ip address", int_ip);
 			ClearNameValueList(&data);
-			SoapError(h, 402, "Invalid Args");
+			SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 			return;
 		}
 	}
@@ -486,9 +641,9 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 			       inet_ntoa(h->clientaddr), int_ip);
 			ClearNameValueList(&data);
 #ifdef IGD_V2
-			SoapError(h, 606, "Action not authorized");
+			SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 #else
-			SoapError(h, 718, "ConflictInMappingEntry");
+			SoapError(h, UPNP_ERR_718_CONFLICT_IN_MAPPING_ENTRY);
 #endif
 			return;
 		}
@@ -500,10 +655,13 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	desc = GetValueFromNameValueList(&data, "NewPortMappingDescription");
 	leaseduration_str = GetValueFromNameValueList(&data, "NewLeaseDuration");
 
-	if (!int_port || !ext_port || !protocol)
+	/* in WANIPConnection:2 Service, 2.3.20 allowed values for
+	 * PortMappingProtocol are TCP, UDP and "Vendor-defined",
+	 * allowing for vendor extensions */
+	if (!int_port || !ext_port || !protocol || proto_atoi(protocol) < 0)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -513,7 +671,7 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	if (strcmp(ext_port, "*") == 0 || eport == 0)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 716, "WildCardNotPermittedInExtPort");
+		SoapError(h, UPNP_ERR_716_WILDCARD_NOT_PERMITTED_IN_EXT_PORT);
 		return;
 	}
 
@@ -566,23 +724,29 @@ AddPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	case 0:	/* success */
 		bodylen = snprintf(body, sizeof(body), resp,
 		                   action, ns/*SERVICE_TYPE_WANIPC*/);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+			return;
+		}
 		BuildSendAndCloseSoapResp(h, body, bodylen);
 		break;
 	case -4:
 #ifdef IGD_V2
-		SoapError(h, 729, "ConflictWithOtherMechanisms");
+		SoapError(h, UPNP_ERR_729_CONFLICT_WITH_OTHER_MECHANISMS);
 		break;
 #endif /* IGD_V2 */
 	case -3:	/* not permitted */
 #ifdef IGD_V2
-		SoapError(h, 606, "Action not authorized");
+		SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 		break;
 #endif /* IGD_V2 */
 	case -2:	/* already redirected */
-		SoapError(h, 718, "ConflictInMappingEntry");
+		SoapError(h, UPNP_ERR_718_CONFLICT_IN_MAPPING_ENTRY);
 		break;
 	default:
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 	}
 }
 
@@ -603,6 +767,7 @@ AddAnyPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	struct NameValueParserData data;
 	const char * int_ip, * int_port, * ext_port, * protocol, * desc;
 	const char * r_host;
+	char rhost_ip[INET_ADDRSTRLEN];
 	unsigned short iport, eport;
 	const char * leaseduration_str;
 	unsigned int leaseduration;
@@ -625,10 +790,13 @@ AddAnyPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	if(leaseduration == 0)
 		leaseduration = 604800;
 
-	if (!int_ip || !ext_port || !int_port || !protocol)
+	/* in WANIPConnection:2 Service, 2.3.20 allowed values for
+	 * PortMappingProtocol are TCP, UDP and "Vendor-defined",
+	 * allowing for vendor extensions */
+	if (!int_ip || !ext_port || !int_port || !protocol || proto_atoi(protocol) < 0)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -639,19 +807,25 @@ AddAnyPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	iport = (unsigned short)atoi(int_port);
 	if(iport == 0 || (!is_numeric(ext_port) && 0 != strcmp(ext_port, "*"))) {
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 #ifndef SUPPORT_REMOTEHOST
 #ifdef UPNP_STRICT
-	if (r_host && (r_host[0] != '\0') && (0 != strcmp(r_host, "*")))
+	if (r_host && (r_host[0] != '\0'))
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 726, "RemoteHostOnlySupportsWildcard");
+		SoapError(h, UPNP_ERR_726_REMOTE_HOST_ONLY_SUPPORTS_WILDCARD);
 		return;
 	}
 #endif
 #endif
+	if (remote_host_address(&r_host, rhost_ip, sizeof(rhost_ip)) < 0)
+	{
+		ClearNameValueList(&data);
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
+		return;
+	}
 
 	/* if ip not valid assume hostname and convert */
 	if (inet_pton(AF_INET, int_ip, &result_ip) <= 0)
@@ -671,7 +845,7 @@ AddAnyPortMapping(struct upnphttp * h, const char * action, const char * ns)
 		{
 			syslog(LOG_ERR, "Failed to convert hostname '%s' to ip address", int_ip);
 			ClearNameValueList(&data);
-			SoapError(h, 402, "Invalid Args");
+			SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 			return;
 		}
 	}
@@ -684,7 +858,7 @@ AddAnyPortMapping(struct upnphttp * h, const char * action, const char * ns)
 			syslog(LOG_INFO, "Client %s tried to redirect port to %s",
 			       inet_ntoa(h->clientaddr), int_ip);
 			ClearNameValueList(&data);
-			SoapError(h, 606, "Action not authorized");
+			SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 			return;
 		}
 	}
@@ -733,22 +907,28 @@ AddAnyPortMapping(struct upnphttp * h, const char * action, const char * ns)
 	switch(r)
 	{
 	case 1:	/* exhausted possible mappings */
-		SoapError(h, 728, "NoPortMapsAvailable");
+		SoapError(h, UPNP_ERR_728_NO_PORT_MAPS_AVAILABLE);
 		break;
 	case 0:	/* success */
 		bodylen = snprintf(body, sizeof(body), resp,
 		              action, ns, /*SERVICE_TYPE_WANIPC,*/
 					  eport, action);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+			return;
+		}
 		BuildSendAndCloseSoapResp(h, body, bodylen);
 		break;
 	case -2:	/* already redirected */
-		SoapError(h, 718, "ConflictInMappingEntry");
+		SoapError(h, UPNP_ERR_718_CONFLICT_IN_MAPPING_ENTRY);
 		break;
 	case -3:	/* not permitted */
-		SoapError(h, 606, "Action not authorized");
+		SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 		break;
 	default:
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 	}
 }
 
@@ -767,13 +947,13 @@ GetSpecificPortMappingEntry(struct upnphttp * h, const char * action, const char
 		"<NewLeaseDuration>%u</NewLeaseDuration>"
 		"</u:%sResponse>";
 
-	char body[1024];
+	char body[512+MINIUPNPD_DESC_SIZE];
 	int bodylen;
 	struct NameValueParserData data;
 	const char * r_host, * ext_port, * protocol;
 	unsigned short eport, iport;
 	char int_ip[32];
-	char desc[64];
+	char desc[MINIUPNPD_DESC_SIZE];
 	unsigned int leaseduration = 0;
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
@@ -788,7 +968,7 @@ GetSpecificPortMappingEntry(struct upnphttp * h, const char * action, const char
 #endif
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 #ifndef SUPPORT_REMOTEHOST
@@ -796,7 +976,7 @@ GetSpecificPortMappingEntry(struct upnphttp * h, const char * action, const char
 	if (r_host && (r_host[0] != '\0') && (0 != strcmp(r_host, "*")))
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 726, "RemoteHostOnlySupportsWildcard");
+		SoapError(h, UPNP_ERR_726_REMOTE_HOST_ONLY_SUPPORTS_WILDCARD);
 		return;
 	}
 #endif
@@ -806,7 +986,7 @@ GetSpecificPortMappingEntry(struct upnphttp * h, const char * action, const char
 	if(eport == 0)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -822,7 +1002,7 @@ GetSpecificPortMappingEntry(struct upnphttp * h, const char * action, const char
 
 	if(r < 0)
 	{
-		SoapError(h, 714, "NoSuchEntryInArray");
+		SoapError(h, UPNP_ERR_714_NO_SUCH_ENTRY_IN_ARRAY);
 	}
 	else
 	{
@@ -830,11 +1010,20 @@ GetSpecificPortMappingEntry(struct upnphttp * h, const char * action, const char
 		       action,
 		       r_host ? r_host : "NULL", ext_port, protocol, int_ip,
 		       (unsigned int)iport, desc, leaseduration);
+#ifdef ENABLE_PCP
+		hide_pcp_nonce(desc);
+#endif
 		bodylen = snprintf(body, sizeof(body), resp,
 				action, ns/*SERVICE_TYPE_WANIPC*/,
 				(unsigned int)iport, int_ip, desc, leaseduration,
 				action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 
 	ClearNameValueList(&data);
@@ -877,7 +1066,7 @@ DeletePortMapping(struct upnphttp * h, const char * action, const char * ns)
 #endif /* UPNP_STRICT */
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 #ifndef SUPPORT_REMOTEHOST
@@ -885,7 +1074,7 @@ DeletePortMapping(struct upnphttp * h, const char * action, const char * ns)
 	if (r_host && (r_host[0] != '\0') && (0 != strcmp(r_host, "*")))
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 726, "RemoteHostOnlySupportsWildcard");
+		SoapError(h, UPNP_ERR_726_REMOTE_HOST_ONLY_SUPPORTS_WILDCARD);
 		return;
 	}
 #endif /* UPNP_STRICT */
@@ -895,7 +1084,7 @@ DeletePortMapping(struct upnphttp * h, const char * action, const char * ns)
 	if(eport == 0)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -923,9 +1112,9 @@ DeletePortMapping(struct upnphttp * h, const char * action, const char * ns)
 				if(h->clientaddr.s_addr != int_ip_addr.s_addr)
 				{
 #ifdef IGD_V2
-					SoapError(h, 606, "Action not authorized");
+					SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 #else
-					SoapError(h, 714, "NoSuchEntryInArray");
+					SoapError(h, UPNP_ERR_714_NO_SUCH_ENTRY_IN_ARRAY);
 #endif
 					ClearNameValueList(&data);
 					return;
@@ -938,13 +1127,19 @@ DeletePortMapping(struct upnphttp * h, const char * action, const char * ns)
 
 	if(r < 0)
 	{
-		SoapError(h, 714, "NoSuchEntryInArray");
+		SoapError(h, UPNP_ERR_714_NO_SUCH_ENTRY_IN_ARRAY);
 	}
 	else
 	{
 		bodylen = snprintf(body, sizeof(body), resp,
 		                   action, ns, action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 
 	ClearNameValueList(&data);
@@ -973,6 +1168,18 @@ DeletePortMappingRange(struct upnphttp * h, const char * action, const char * ns
 	unsigned short * port_list;
 	unsigned int i, number = 0;
 
+	/* WANIPConnection:2 Service 2.5.19 DeletePortMappingRange()
+	 * This action deletes port mapping entries defined by a range.
+	 * As the range is deleted, the array is compacted, the evented variable
+	 * PortMappingNumberOfEntries is decremented, and the evented variable
+	 * SystemUpdateID is incremented. When issued, this action will remove
+	 * all port mapping entries between NewStartPort and NewEndPort.
+	 * The NewManage argument is used to describe the intent of this action:
+	 * - If NewManage is set to "0" (false), then the gateway SHALL only
+	 *   remove port mappings having the InternalClient value matching IP
+	 *   address of the control point,
+	 * - If NewManage is set to "1" (true), the gateway SHALL remove all
+	 *   port mappings between NewStartPort and NewEndPort values. */
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	startport_s = GetValueFromNameValueList(&data, "NewStartPort");
 	endport_s = GetValueFromNameValueList(&data, "NewEndPort");
@@ -980,7 +1187,7 @@ DeletePortMappingRange(struct upnphttp * h, const char * action, const char * ns
 	/*manage = atoi(GetValueFromNameValueList(&data, "NewManage"));*/
 	if(startport_s == NULL || endport_s == NULL || protocol == NULL ||
 	   !is_numeric(startport_s) || !is_numeric(endport_s)) {
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		ClearNameValueList(&data);
 		return;
 	}
@@ -994,7 +1201,7 @@ DeletePortMappingRange(struct upnphttp * h, const char * action, const char * ns
 	 */
 	if(startport > endport)
 	{
-		SoapError(h, 733, "InconsistentParameter");
+		SoapError(h, UPNP_ERR_733_INCONSISTENT_PARAMETER);
 		ClearNameValueList(&data);
 		return;
 	}
@@ -1002,11 +1209,26 @@ DeletePortMappingRange(struct upnphttp * h, const char * action, const char * ns
 	syslog(LOG_INFO, "%s: deleting external ports: %hu-%hu, protocol: %s",
 	       action, startport, endport, protocol);
 
+#ifdef ENABLE_IPV6
+	/* In secure mode the filter below is the caller's IPv4 address.
+	 * A native IPv6 control point has none (clientaddr stays 0), and every
+	 * backend treats 0 as "no filter", so refuse rather than delete the
+	 * mappings of all LAN clients. */
+	if(GETFLAG(SECUREMODEMASK) && h->ipv6)
+	{
+		SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
+		ClearNameValueList(&data);
+		return;
+	}
+#endif
+
 	port_list = upnp_get_portmappings_in_range(startport, endport,
-	                                           protocol, &number);
+	                                           protocol,
+	                                           GETFLAG(SECUREMODEMASK) ? h->clientaddr.s_addr : 0,
+	                                           &number);
 	if(number == 0)
 	{
-		SoapError(h, 730, "PortMappingNotFound");
+		SoapError(h, UPNP_ERR_730_PORT_MAPPING_NOT_FOUND);
 		ClearNameValueList(&data);
 		free(port_list);
 		return;
@@ -1021,7 +1243,13 @@ DeletePortMappingRange(struct upnphttp * h, const char * action, const char * ns
 	free(port_list);
 	bodylen = snprintf(body, sizeof(body), resp,
 	                   action, ns, action);
-	BuildSendAndCloseSoapResp(h, body, bodylen);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+	} else {
+		BuildSendAndCloseSoapResp(h, body, bodylen);
+	}
 
 	ClearNameValueList(&data);
 }
@@ -1049,7 +1277,7 @@ GetGenericPortMappingEntry(struct upnphttp * h, const char * action, const char 
 	const char * m_index;
 	char * endptr;
 	char protocol[8], iaddr[32];
-	char desc[64];
+	char desc[MINIUPNPD_DESC_SIZE];
 	char rhost[40];
 	unsigned int leaseduration = 0;
 	struct NameValueParserData data;
@@ -1060,7 +1288,7 @@ GetGenericPortMappingEntry(struct upnphttp * h, const char * action, const char 
 	if(!m_index)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 	errno = 0;	/* To distinguish success/failure after call */
@@ -1076,7 +1304,7 @@ GetGenericPortMappingEntry(struct upnphttp * h, const char * action, const char 
 			syslog(LOG_WARNING, "%s: strtol('%s'): %m",
 			       "GetGenericPortMappingEntry", m_index);
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -1091,17 +1319,26 @@ GetGenericPortMappingEntry(struct upnphttp * h, const char * action, const char 
 
 	if(r < 0)
 	{
-		SoapError(h, 713, "SpecifiedArrayIndexInvalid");
+		SoapError(h, UPNP_ERR_713_SPECIFIED_ARRAY_INDEX_INVALID);
 	}
 	else
 	{
 		int bodylen;
-		char body[2048];
+		char body[512+MINIUPNPD_DESC_SIZE];
+#ifdef ENABLE_PCP
+		hide_pcp_nonce(desc);
+#endif
 		bodylen = snprintf(body, sizeof(body), resp,
 			action, ns, /*SERVICE_TYPE_WANIPC,*/ rhost,
 			(unsigned int)eport, protocol, (unsigned int)iport, iaddr, desc,
 		    leaseduration, action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 
 	ClearNameValueList(&data);
@@ -1142,11 +1379,12 @@ GetListOfPortMappings(struct upnphttp * h, const char * action, const char * ns)
 	char * body;
 	size_t bodyalloc;
 	int bodylen;
+	int n;
 
 	int r = -1;
 	unsigned short iport;
 	char int_ip[32];
-	char desc[64];
+	char desc[MINIUPNPD_DESC_SIZE];
 	char rhost[64];
 	unsigned int leaseduration = 0;
 
@@ -1160,6 +1398,15 @@ GetListOfPortMappings(struct upnphttp * h, const char * action, const char * ns)
 	unsigned short * port_list;
 	unsigned int i, list_size = 0;
 
+	/* WANIPConnection:2 Service, 2.5.21 GetListOfPortMappings() :
+	 * This action returns a list of port mappings matching the arguments.
+	 * The operation of this action has two modes depending on NewManage value:
+	 * - If the NewManage argument is set to "0" (false), then this action
+	 *   returns a list of port mappings that have InternalClient value
+	 *   matching to the IP address of the control point between NewStartPort
+	 *   and NewEndPort,
+	 * - If the NewManage argument is set to "1" (true), then the gateway MUST
+	 *   return all port mappings between NewStartPort and NewEndPort. */
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	startport_s = GetValueFromNameValueList(&data, "NewStartPort");
 	endport_s = GetValueFromNameValueList(&data, "NewEndPort");
@@ -1168,8 +1415,9 @@ GetListOfPortMappings(struct upnphttp * h, const char * action, const char * ns)
 	number_s = GetValueFromNameValueList(&data, "NewNumberOfPorts");
 	if(startport_s == NULL || endport_s == NULL || protocol == NULL ||
 	   number_s == NULL || !is_numeric(number_s) ||
-	   !is_numeric(startport_s) || !is_numeric(endport_s)) {
-		SoapError(h, 402, "Invalid Args");
+	   !is_numeric(startport_s) || !is_numeric(endport_s) ||
+	   (proto_atoi(protocol) < 0)) {
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		ClearNameValueList(&data);
 		return;
 	}
@@ -1182,7 +1430,7 @@ GetListOfPortMappings(struct upnphttp * h, const char * action, const char * ns)
 
 	if(startport > endport)
 	{
-		SoapError(h, 733, "InconsistentParameter");
+		SoapError(h, UPNP_ERR_733_INCONSISTENT_PARAMETER);
 		ClearNameValueList(&data);
 		return;
 	}
@@ -1210,14 +1458,15 @@ http://www.upnp.org/schemas/gw/WANIPConnection-v2.xsd">
 	if(!body)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 		return;
 	}
 	bodylen = snprintf(body, bodyalloc, resp_start,
 	              action, ns/*SERVICE_TYPE_WANIPC*/);
-	if(bodylen < 0)
+	if(bodylen < 0 || bodylen >= (int)bodyalloc)
 	{
-		SoapError(h, 501, "Action Failed");
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, bodyalloc);
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 		free(body);
 		return;
 	}
@@ -1225,12 +1474,12 @@ http://www.upnp.org/schemas/gw/WANIPConnection-v2.xsd">
 	bodylen += (sizeof(list_start) - 1);
 
 	port_list = upnp_get_portmappings_in_range(startport, endport,
-	                                           protocol, &list_size);
+	                                           protocol, 0, &list_size);
 	/* loop through port mappings */
 	for(i = 0; number > 0 && i < list_size; i++)
 	{
-		/* have a margin of 1024 bytes to store the new entry */
-		if((unsigned int)bodylen + 1024 > bodyalloc)
+		/* have a margin of 1024 bytes + MINIUPNPD_DESC_SIZE to store the new entry */
+		if((unsigned int)bodylen + 1024 + MINIUPNPD_DESC_SIZE > bodyalloc)
 		{
 			char * body_sav = body;
 			bodyalloc += 4096;
@@ -1239,7 +1488,7 @@ http://www.upnp.org/schemas/gw/WANIPConnection-v2.xsd">
 			{
 				syslog(LOG_CRIT, "realloc(%p, %u) FAILED", body_sav, (unsigned)bodyalloc);
 				ClearNameValueList(&data);
-				SoapError(h, 501, "Action Failed");
+				SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 				free(body_sav);
 				free(port_list);
 				return;
@@ -1253,10 +1502,19 @@ http://www.upnp.org/schemas/gw/WANIPConnection-v2.xsd">
 		                               &leaseduration);
 		if(r == 0)
 		{
-			bodylen += snprintf(body+bodylen, bodyalloc-bodylen, entry,
-			                    rhost, port_list[i], protocol,
-			                    iport, int_ip, desc, leaseduration);
-			number--;
+#ifdef ENABLE_PCP
+			hide_pcp_nonce(desc);
+#endif
+			n = snprintf(body+bodylen, bodyalloc-bodylen, entry,
+			             rhost, port_list[i], protocol,
+			             iport, int_ip, desc, leaseduration);
+			if (n < 0 || n >= (int)(bodyalloc-bodylen)) {
+				/* ignore the error in the output */
+				syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", n, (bodyalloc-bodylen));
+			} else {
+				bodylen += n;
+				number--;
+			}
 		}
 	}
 	free(port_list);
@@ -1271,16 +1529,22 @@ http://www.upnp.org/schemas/gw/WANIPConnection-v2.xsd">
 		{
 			syslog(LOG_CRIT, "realloc(%p, %u) FAILED", body_sav, (unsigned)bodyalloc);
 			ClearNameValueList(&data);
-			SoapError(h, 501, "Action Failed");
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);	/* TODO : use UDAP error 603 Out of Memory */
 			free(body_sav);
 			return;
 		}
 	}
 	memcpy(body+bodylen, list_end, sizeof(list_end));
 	bodylen += (sizeof(list_end) - 1);
-	bodylen += snprintf(body+bodylen, bodyalloc-bodylen, resp_end,
-	                    action);
-	BuildSendAndCloseSoapResp(h, body, bodylen);
+	n = snprintf(body+bodylen, bodyalloc-bodylen, resp_end,
+	             action);
+	if (n < 0 || n >= (int)(bodyalloc-bodylen)) {
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", n, bodyalloc-bodylen);
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+	} else {
+		bodylen += n;
+		BuildSendAndCloseSoapResp(h, body, bodylen);
+	}
 	free(body);
 
 	ClearNameValueList(&data);
@@ -1303,29 +1567,47 @@ SetDefaultConnectionService(struct upnphttp * h, const char * action, const char
 	struct NameValueParserData data;
 	char * p;
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
+	/* Layer3Forwarding:1 Service
+	 * 2.2.1. DefaultConnectionService
+	 * This variable specifies a connection service instance in
+	 * a WANConnectionDevice, one or more of which could be defined in
+	 * a WANDevice. A comma-separated 2-tuple uniquely identifies the service:
+	 * uuid:device-UUID:WANConnectionDevice:v,urn:upnp-org:serviceId:serviceID
+	 * An example of a 2-tuple string follows:
+	 * “uuid:44f5824f-c57d-418c-a131-f22b34e14111:WANConnectionDevice:1,urn:upnp-org:serviceId:WANPPPConn1” */
 	p = GetValueFromNameValueList(&data, "NewDefaultConnectionService");
 	if(p) {
-		/* 720 InvalidDeviceUUID
-		 * 721 InvalidServiceID
-		 * 723 InvalidConnServiceSelection */
+		/* 720 InvalidDeviceUUID : The UUID of a device specified in
+		 *                         the action arguments is invalid
+		 * 721 InvalidServiceID : The Service ID of a service specified
+		 *                        in the action arguments is invalid
+		 * 723 InvalidConnServiceSelection : The selected connection service
+		 *                    instance cannot be set as a default connection */
 #ifdef UPNP_STRICT
+#define UPNP_UUIDLEN (sizeof("uuid:00000000-0000-0000-0000-000000000000") - 1)
 		char * service;
 		service = strchr(p, ',');
-		if(0 != memcmp(uuidvalue_wcd, p, sizeof("uuid:00000000-0000-0000-0000-000000000000") - 1)) {
-			SoapError(h, 720, "InvalidDeviceUUID");
-		} else if(service == NULL || 0 != strcmp(service+1, SERVICE_ID_WANIPC)) {
-			SoapError(h, 721, "InvalidServiceID");
+		if(service == NULL || 0 != strcmp(service+1, SERVICE_ID_WANIPC)) {
+			SoapError(h, UPNP_ERR_721_INVALID_SERVICE_ID);
+		} else if((service - p) < (long)UPNP_UUIDLEN || 0 != memcmp(uuidvalue_wcd, p, UPNP_UUIDLEN)) {
+			SoapError(h, UPNP_ERR_720_INVALID_DEVICE_UUID);
 		} else
 #endif
 		{
 			syslog(LOG_INFO, "%s(%s) : Ignored", action, p);
 			bodylen = snprintf(body, sizeof(body), resp,
 			                   action, ns, action);
-			BuildSendAndCloseSoapResp(h, body, bodylen);
+			if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+				/* snprintf() output was truncated */
+				syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+				SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+			} else {
+				BuildSendAndCloseSoapResp(h, body, bodylen);
+			}
 		}
 	} else {
 		/* missing argument */
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 	}
 	ClearNameValueList(&data);
 }
@@ -1352,6 +1634,12 @@ GetDefaultConnectionService(struct upnphttp * h, const char * action, const char
 	/* namespace : urn:schemas-upnp-org:service:Layer3Forwarding:1 */
 	bodylen = snprintf(body, sizeof(body), resp,
 	                   action, ns, uuidvalue_wcd, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 #endif
@@ -1372,14 +1660,14 @@ SetConnectionType(struct upnphttp * h, const char * action, const char * ns)
 	connection_type = GetValueFromNameValueList(&data, "NewConnectionType");
 	if(!connection_type) {
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 #endif /* UPNP_STRICT */
 	/* Unconfigured, IP_Routed, IP_Bridged */
 	ClearNameValueList(&data);
 	/* always return a ReadOnly error */
-	SoapError(h, 731, "ReadOnly");
+	SoapError(h, UPNP_ERR_731_READ_ONLY);
 }
 
 /* Added for compliance with WANIPConnection v2 */
@@ -1388,7 +1676,7 @@ RequestConnection(struct upnphttp * h, const char * action, const char * ns)
 {
 	UNUSED(action);
 	UNUSED(ns);
-	SoapError(h, 606, "Action not authorized");
+	SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 }
 
 /* Added for compliance with WANIPConnection v2 */
@@ -1397,7 +1685,7 @@ ForceTermination(struct upnphttp * h, const char * action, const char * ns)
 {
 	UNUSED(action);
 	UNUSED(ns);
-	SoapError(h, 606, "Action not authorized");
+	SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 }
 
 /*
@@ -1431,7 +1719,7 @@ QueryStateVariable(struct upnphttp * h, const char * action, const char * ns)
 
 	if(!var_name)
 	{
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 	}
 	else if(strcmp(var_name, "ConnectionStatus") == 0)
 	{
@@ -1441,7 +1729,13 @@ QueryStateVariable(struct upnphttp * h, const char * action, const char * ns)
 		bodylen = snprintf(body, sizeof(body), resp,
                            action, ns,/*"urn:schemas-upnp-org:control-1-0",*/
 		                   status, action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 #if 0
 	/* not useful */
@@ -1464,12 +1758,18 @@ QueryStateVariable(struct upnphttp * h, const char * action, const char * ns)
 		bodylen = snprintf(body, sizeof(body), resp,
                            action, ns,/*"urn:schemas-upnp-org:control-1-0",*/
 		                   strn, action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 	else
 	{
 		syslog(LOG_NOTICE, "%s: Unknown: %s", action, var_name?var_name:"");
-		SoapError(h, 404, "Invalid Var");
+		SoapError(h, UPNP_ERR_404_INVALID_VAR);
 	}
 
 	ClearNameValueList(&data);
@@ -1498,6 +1798,12 @@ GetFirewallStatus(struct upnphttp * h, const char * action, const char * ns)
 	    GETFLAG(IPV6FCFWDISABLEDMASK) ? 0 : 1,
 	    GETFLAG(IPV6FCINBOUNDDISALLOWEDMASK) ? 0 : 1,
 	    action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -1506,12 +1812,12 @@ CheckStatus(struct upnphttp * h)
 {
 	if (GETFLAG(IPV6FCFWDISABLEDMASK))
 	{
-		SoapError(h, 702, "FirewallDisabled");
+		SoapError(h, UPNP_ERR_702_FIREWALL_DISABLED);
 		return 0;
 	}
 	else if(GETFLAG(IPV6FCINBOUNDDISALLOWEDMASK))
 	{
-		SoapError(h, 703, "InboundPinholeNotAllowed");
+		SoapError(h, UPNP_ERR_703_INBOUND_PINHOLE_NOT_ALLOWED);
 		return 0;
 	}
 	else
@@ -1572,35 +1878,47 @@ static int connecthostport(const char * host, unsigned short port, char * result
 }
 #endif
 
-/* Check the security policy rights
- * Pinhole InternalClient address must correspond to the action sender
- * returns 1 if it passes.
- * call SoapError() and returns 0 if it fails
- * Side effect : if int_ip is a hostname, convert it to litteral ipv6 */
+/*! \brief Check the security policy rights for pinhole.
+ * Pinhole InternalClient address must match the action sender.
+ * if int_ip is a hostname, converts it to litteral ipv6 into int_ip_resolved
+ * \param[in] h upnphttp object
+ * \param[in] int_ip InternalClient argument or real internal client IP
+ * \param[in] int_port InternalPort argument
+ * \param[out] int_ip_resolved a INET6_ADDRSTRLEN long char buffer
+ * \return 1 if it passes, call SoapError() and returns 0 or -1 if it fails
+ */
 static int
-PinholeVerification(struct upnphttp * h, char * int_ip, unsigned short int_port)
+PinholeVerification(struct upnphttp * h, const char * int_ip, unsigned short int_port, char * int_ip_resolved)
 {
 	char clientaddr_str[INET6_ADDRSTRLEN];
 	struct in6_addr result_ip;
 
-	/* if ip not valid assume hostname and convert */
-	if (inet_pton(AF_INET6, int_ip, &result_ip) <= 0)
+	if (int_ip_resolved != NULL)
 	{
-		int r;
-		struct addrinfo hints, *ai, *p;
-
-		syslog(LOG_INFO, "%s: InternalClient %s is not an IPv6, assume hostname and convert",
-		       "PinholeVerification", int_ip);
-
-		memset(&hints, 0, sizeof(hints));
-		hints.ai_family = AF_UNSPEC;
-		hints.ai_socktype = SOCK_STREAM;
-		hints.ai_protocol = 0; /* we may indicate which protocol IPPROTO_UDP / IPPROTO_TCP / IPPROTO_SCTP / IPPROTO_UDPLITE */
-
-		r = getaddrinfo(int_ip, NULL, &hints, &ai);
-		if (r == 0)
+		int_ip_resolved[0] = '\0';
+		/* if ip not valid assume hostname and convert */
+		if (inet_pton(AF_INET6, int_ip, &result_ip) <= 0)
 		{
+			int r;
+			struct addrinfo hints, *ai, *p;
 			int found = 0;
+
+			syslog(LOG_INFO, "%s: InternalClient %s is not an IPv6, assume hostname and convert",
+			       "PinholeVerification", int_ip);
+
+			memset(&hints, 0, sizeof(hints));
+			hints.ai_family = AF_UNSPEC;
+			hints.ai_socktype = SOCK_STREAM;
+			hints.ai_protocol = 0; /* we may indicate which protocol IPPROTO_UDP / IPPROTO_TCP / IPPROTO_SCTP / IPPROTO_UDPLITE */
+
+			r = getaddrinfo(int_ip, NULL, &hints, &ai);
+			if (r != 0)
+			{
+				syslog(LOG_WARNING, "%s: Failed to convert hostname '%s' to IP address : %s",
+				       "PinholeVerification", int_ip, gai_strerror(r));
+				SoapError(h, UPNP_ERR_402_INVALID_ARGS);
+				return -1;
+			}
 			for(p = ai; p; p = p->ai_next)
 			{
 				if(p->ai_family == AF_INET6)
@@ -1608,18 +1926,23 @@ PinholeVerification(struct upnphttp * h, char * int_ip, unsigned short int_port)
 					if (!found)
 					{
 						result_ip = ((struct sockaddr_in6 *)p->ai_addr)->sin6_addr;
-						if (inet_ntop(AF_INET6, &result_ip, int_ip, sizeof(struct in6_addr)) == NULL)
+
+						if (inet_ntop(AF_INET6, &result_ip, int_ip_resolved, INET6_ADDRSTRLEN) == NULL)
+						{
 							syslog(LOG_WARNING, "%s: inet_ntop(): %m", "PinholeVerification");
-						syslog(LOG_INFO, "%s: InternalClient resolved as %s",
-						       "PinholeVerification", int_ip);
+							SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+							return -1;
+						}
+						syslog(LOG_INFO, "%s: InternalClient \"%s\" resolved as %s",
+						       "PinholeVerification", int_ip, int_ip_resolved);
 						found = 1;
 					}
 					else
 					{
 						char tmp[48];
 						sockaddr_to_string(p->ai_addr, tmp, sizeof(tmp));
-						syslog(LOG_INFO, "%s: additionnal IPv6: %s",
-						       "PinholeVerification", tmp);
+						syslog(LOG_INFO, "%s: additional IPv6 for \"%s\" : %s",
+						       "PinholeVerification", int_ip, tmp);
 					}
 				}
 			}
@@ -1628,15 +1951,24 @@ PinholeVerification(struct upnphttp * h, char * int_ip, unsigned short int_port)
 			{
 				syslog(LOG_NOTICE, "%s: No IPv6 address for hostname '%s'",
 				       "PinholeVerification", int_ip);
-				SoapError(h, 402, "Invalid Args");
+				SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 				return -1;
 			}
 		}
 		else
 		{
-			syslog(LOG_WARNING, "%s: Failed to convert hostname '%s' to IP address : %s",
-			       "PinholeVerification", int_ip, gai_strerror(r));
-			SoapError(h, 402, "Invalid Args");
+			/* it was already OK */
+			strncpy(int_ip_resolved, int_ip, INET6_ADDRSTRLEN);
+			int_ip_resolved[INET6_ADDRSTRLEN-1] = '\0';
+		}
+	}
+	else
+	{
+		/* no need to copy to int_ip_resolved, but we still need to fill result_ip up */
+		if (inet_pton(AF_INET6, int_ip, &result_ip) <= 0)
+		{
+			syslog(LOG_ERR, "inet_pton(%s)", int_ip);
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 			return -1;
 		}
 	}
@@ -1650,8 +1982,8 @@ PinholeVerification(struct upnphttp * h, char * int_ip, unsigned short int_port)
 	if(memcmp(&h->clientaddr_v6, &result_ip, sizeof(struct in6_addr)) != 0)
 	{
 		syslog(LOG_INFO, "%s: Client %s tried to access pinhole for internal %s and is not authorized",
-		       "PinholeVerification", clientaddr_str, int_ip);
-		SoapError(h, 606, "Action not authorized");
+		       "PinholeVerification", clientaddr_str, int_ip_resolved == NULL ? int_ip : int_ip_resolved);
+		SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 		return 0;
 	}
 #ifdef DEBUG
@@ -1667,7 +1999,7 @@ PinholeVerification(struct upnphttp * h, char * int_ip, unsigned short int_port)
 	{
 		syslog(LOG_INFO, "Client %s tried to access pinhole with port < 1024 and is not authorized to do it",
 		       clientaddr_str);
-		SoapError(h, 606, "Action not authorized");
+		SoapError(h, UPNP_ERR_606_ACTION_NOT_AUTHORIZED);
 		return 0;
 	}
 	return 1;
@@ -1686,6 +2018,7 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 	int bodylen;
 	struct NameValueParserData data;
 	char * rem_host, * rem_port, * int_ip, * int_port, * protocol, * leaseTime;
+	char int_ip_resolved[INET6_ADDRSTRLEN];
 	int uid = 0;
 	unsigned short iport, rport;
 	int ltime;
@@ -1707,7 +2040,7 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 	if (rem_port == NULL || rem_port[0] == '\0' || int_port == NULL || int_port[0] == '\0' )
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 #endif
@@ -1718,12 +2051,12 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 	proto = protocol ? strtol(protocol, NULL, 0) : -1;
 	if(errno != 0 || proto > 65535 || proto < 0)
 	{
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		goto clear_and_exit;
 	}
 	if(iport == 0)
 	{
-		SoapError(h, 706, "InternalPortWilcardingNotAllowed");
+		SoapError(h, UPNP_ERR_706_INTERNAL_PORT_WILDCARDING_NOT_ALLOWED);
 		goto clear_and_exit;
 	}
 
@@ -1734,9 +2067,15 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 	 * - InternalClient value equals to the control point's IP address.
 	 * It is REQUIRED that InternalClient cannot be one of IPv6
 	 * addresses used by the gateway. */
-	if(!int_ip || int_ip[0] == '\0' || 0 == strcmp(int_ip, "*"))
+	if(!int_ip || int_ip[0] == '\0'
+#ifndef UPNP_STRICT
+	   || 0 == strcmp(int_ip, "*")
+#endif
+	  )
 	{
-		SoapError(h, 708, "WildCardNotPermittedInSrcIP");
+		/* The source IP address cannot be wild-carded (InternalClient
+		 * equals to an empty string). */
+		SoapError(h, UPNP_ERR_708_WILDCARD_NOT_PERMITTED_IN_SRC_IP);
 		goto clear_and_exit;
 	}
 	/* I guess it is useless to convert int_ip to literal ipv6 address */
@@ -1747,16 +2086,35 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 			rem_host++;
 	}
 	/* rem_host should be converted to literal ipv6 : */
-	if(rem_host && (rem_host[0] != '\0') && (rem_host[0] != '*'))
+	if(rem_host && (rem_host[0] != '\0')
+#ifndef UPNP_STRICT
+	   && (rem_host[0] != '*')
+#endif
+	  )
 	{
 		struct addrinfo *ai, *p;
 		struct addrinfo hints;
 		int err;
+		struct in6_addr addr6;
+		/* WANIPv6FirewallControl v1 Service
+		 * 2.6.3.1 AddPinHole Arguments
+		 * both RemoteHost and InternalClient types are A_ARG_TYPE_IPv6Address
+		 * 2.4.5 A_ARG_TYPE_IPv6Address
+		 * This variable is of type string and represents the source or
+		 * the destination of inbound IPv6 packets. This variable can be
+		 * defined as either literal presentation of IPv6 address as defined
+		 * in [RFC 4291], as domain name defined in [RFC 3986] or as
+		 * a wildcard (an empty string). */
+		if(inet_pton(AF_INET6, rem_host, &addr6) != 1 && !is_hostname(rem_host))
+		{
+			SoapError(h, UPNP_ERR_402_INVALID_ARGS);
+			goto clear_and_exit;
+		}
 		memset(&hints, 0, sizeof(struct addrinfo));
 		hints.ai_family = AF_INET6;
 		/*hints.ai_flags = */
 		/* hints.ai_protocol = proto; */
-		err = getaddrinfo(rem_host, rem_port, &hints, &ai);
+		err = getaddrinfo(rem_host, NULL, &hints, &ai);
 		if(err == 0)
 		{
 			/* take the 1st IPv6 address */
@@ -1778,48 +2136,46 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 		{
 			syslog(LOG_WARNING, "AddPinhole : getaddrinfo(%s) : %s",
 			       rem_host, gai_strerror(err));
-#if 0
-			SoapError(h, 402, "Invalid Args");
+			SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 			goto clear_and_exit;
-#endif
 		}
 	}
 
 	if(proto == 65535)
 	{
-		SoapError(h, 707, "ProtocolWilcardingNotAllowed");
+		SoapError(h, UPNP_ERR_707_PROTOCOL_WILDCARDING_NOT_ALLOWED);
 		goto clear_and_exit;
 	}
 	if(proto != IPPROTO_UDP && proto != IPPROTO_TCP
-#ifdef IPPROTO_UDPITE
-	   && atoi(protocol) != IPPROTO_UDPLITE
+#if defined(IPPROTO_UDPLITE) && defined(ENABLE_UDPLITE)
+	   && proto != IPPROTO_UDPLITE
 #endif
 	  )
 	{
-		SoapError(h, 705, "ProtocolNotSupported");
+		SoapError(h, UPNP_ERR_705_PROTOCOL_NOT_SUPPORTED);
 		goto clear_and_exit;
 	}
 	if(ltime < 1 || ltime > 86400)
 	{
 		syslog(LOG_WARNING, "%s: LeaseTime=%d not supported, (ip=%s)",
 		       action, ltime, int_ip);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		goto clear_and_exit;
 	}
 
-	if(PinholeVerification(h, int_ip, iport) <= 0)
+	if(PinholeVerification(h, int_ip, iport, int_ip_resolved) <= 0)
 		goto clear_and_exit;
 
 	syslog(LOG_INFO, "%s: (inbound) from [%s]:%hu to [%s]:%hu with proto %ld during %d sec",
 	       action, rem_host?rem_host:"any",
-	       rport, int_ip, iport,
+	       rport, int_ip_resolved, iport,
 	       proto, ltime);
 
 	/* In cases where the RemoteHost, RemotePort, InternalPort,
 	 * InternalClient and Protocol are the same than an existing pinhole,
 	 * but LeaseTime is different, the device MUST extend the existing
 	 * pinhole's lease time and return the UniqueID of the existing pinhole. */
-	r = upnp_add_inboundpinhole(rem_host, rport, int_ip, iport, proto, "IGD2 pinhole", ltime, &uid);
+	r = upnp_add_inboundpinhole(rem_host, rport, int_ip_resolved, iport, proto, "IGD2 pinhole", ltime, &uid);
 
 	switch(r)
 	{
@@ -1828,13 +2184,19 @@ AddPinhole(struct upnphttp * h, const char * action, const char * ns)
 			                   resp, action,
 			                   ns/*"urn:schemas-upnp-org:service:WANIPv6FirewallControl:1"*/,
 			                   uid, action);
-			BuildSendAndCloseSoapResp(h, body, bodylen);
+			if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+				/* snprintf() output was truncated */
+				syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+				SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+			} else {
+				BuildSendAndCloseSoapResp(h, body, bodylen);
+			}
 			break;
 		case -1: 	/* not permitted */
-			SoapError(h, 701, "PinholeSpaceExhausted");
+			SoapError(h, UPNP_ERR_701_PINHOLE_SPACE_EXHAUSTED);
 			break;
 		default:
-			SoapError(h, 501, "Action Failed");
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 			break;
 	}
 	/* 606 Action not authorized
@@ -1884,7 +2246,7 @@ UpdatePinhole(struct upnphttp * h, const char * action, const char * ns)
 
 	if(uid < 0 || uid > 65535 || ltime <= 0 || ltime > 86400)
 	{
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -1897,17 +2259,17 @@ UpdatePinhole(struct upnphttp * h, const char * action, const char * ns)
 	                          NULL, NULL);
 	if (n >= 0)
 	{
-		if(PinholeVerification(h, iaddr, iport) <= 0)
+		if(PinholeVerification(h, iaddr, iport, NULL) <= 0)
 			return;
 	}
 	else if(n == -2)
 	{
-		SoapError(h, 704, "NoSuchEntry");
+		SoapError(h, UPNP_ERR_704_NO_SUCH_ENTRY);
 		return;
 	}
 	else
 	{
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 		return;
 	}
 
@@ -1916,13 +2278,19 @@ UpdatePinhole(struct upnphttp * h, const char * action, const char * ns)
 
 	n = upnp_update_inboundpinhole(uid, ltime);
 	if(n == -1)
-		SoapError(h, 704, "NoSuchEntry");
+		SoapError(h, UPNP_ERR_704_NO_SUCH_ENTRY);
 	else if(n < 0)
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 	else {
 		bodylen = snprintf(body, sizeof(body), resp,
 		                   action, ns, action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 }
 
@@ -1947,7 +2315,7 @@ GetOutboundPinholeTimeout(struct upnphttp * h, const char * action, const char *
 
 	if (GETFLAG(IPV6FCFWDISABLEDMASK))
 	{
-		SoapError(h, 702, "FirewallDisabled");
+		SoapError(h, UPNP_ERR_702_FIREWALL_DISABLED);
 		return;
 	}
 
@@ -1961,7 +2329,7 @@ GetOutboundPinholeTimeout(struct upnphttp * h, const char * action, const char *
 	if (!int_port || !rem_port || !protocol)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -1980,13 +2348,19 @@ GetOutboundPinholeTimeout(struct upnphttp * h, const char * action, const char *
 			bodylen = snprintf(body, sizeof(body), resp,
 			                   action, ns/*"urn:schemas-upnp-org:service:WANIPv6FirewallControl:1"*/,
 			                   opt, action);
-			BuildSendAndCloseSoapResp(h, body, bodylen);
+			if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+				/* snprintf() output was truncated */
+				syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+				SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+			} else {
+				BuildSendAndCloseSoapResp(h, body, bodylen);
+			}
 			break;
 		case -5:	/* Protocol not supported */
-			SoapError(h, 705, "ProtocolNotSupported");
+			SoapError(h, UPNP_ERR_705_PROTOCOL_NOT_SUPPORTED);
 			break;
 		default:
-			SoapError(h, 501, "Action Failed");
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 	}
 	ClearNameValueList(&data);
 }
@@ -2026,7 +2400,7 @@ DeletePinhole(struct upnphttp * h, const char * action, const char * ns)
 
 	if(uid < 0 || uid > 65535)
 	{
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -2039,17 +2413,17 @@ DeletePinhole(struct upnphttp * h, const char * action, const char * ns)
 	                          &leasetime, NULL);
 	if (n >= 0)
 	{
-		if(PinholeVerification(h, iaddr, iport) <= 0)
+		if(PinholeVerification(h, iaddr, iport, NULL) <= 0)
 			return;
 	}
 	else if(n == -2)
 	{
-		SoapError(h, 704, "NoSuchEntry");
+		SoapError(h, UPNP_ERR_704_NO_SUCH_ENTRY);
 		return;
 	}
 	else
 	{
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 		return;
 	}
 
@@ -2058,13 +2432,19 @@ DeletePinhole(struct upnphttp * h, const char * action, const char * ns)
 	{
 		syslog(LOG_INFO, "%s: (inbound) failed to remove pinhole with ID: %d",
 	           action, uid);
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 		return;
 	}
 	syslog(LOG_INFO, "%s: (inbound) pinhole with ID %d successfully removed",
 	       action, uid);
 	bodylen = snprintf(body, sizeof(body), resp,
 	                   action, ns, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 
@@ -2096,7 +2476,7 @@ CheckPinholeWorking(struct upnphttp * h, const char * action, const char * ns)
 
 	if(uid < 0 || uid > 65535)
 	{
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -2110,22 +2490,28 @@ CheckPinholeWorking(struct upnphttp * h, const char * action, const char * ns)
 	                          NULL, &packets);
 	if (r >= 0)
 	{
-		if(PinholeVerification(h, iaddr, iport) <= 0)
-			return ;
+		if(PinholeVerification(h, iaddr, iport, NULL) <= 0)
+			return;
 		if(packets == 0)
 		{
-			SoapError(h, 709, "NoTrafficReceived");
+			SoapError(h, UPNP_ERR_709_NO_TRAFFIC_RECEIVED);
 			return;
 		}
 		bodylen = snprintf(body, sizeof(body), resp,
 						action, ns/*"urn:schemas-upnp-org:service:WANIPv6FirewallControl:1"*/,
 						1, action);
-		BuildSendAndCloseSoapResp(h, body, bodylen);
+		if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+			/* snprintf() output was truncated */
+			syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+			SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		} else {
+			BuildSendAndCloseSoapResp(h, body, bodylen);
+		}
 	}
 	else if(r == -2)
-		SoapError(h, 704, "NoSuchEntry");
+		SoapError(h, UPNP_ERR_704_NO_SUCH_ENTRY);
 	else
-		SoapError(h, 501, "Action Failed");
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
 }
 
 static void
@@ -2158,7 +2544,7 @@ GetPinholePackets(struct upnphttp * h, const char * action, const char * ns)
 
 	if(uid < 0 || uid > 65535)
 	{
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 
@@ -2171,19 +2557,25 @@ GetPinholePackets(struct upnphttp * h, const char * action, const char * ns)
 	                          &leasetime, &packets);
 	if (n >= 0)
 	{
-		if(PinholeVerification(h, iaddr, iport)<=0)
-			return ;
+		if(PinholeVerification(h, iaddr, iport, NULL) <= 0)
+			return;
 	}
 #if 0
 	else if(r == -4 || r == -1)
 	{
-		SoapError(h, 704, "NoSuchEntry");
+		SoapError(h, UPNP_ERR_704_NO_SUCH_ENTRY);
 	}
 #endif
 
 	bodylen = snprintf(body, sizeof(body), resp,
 			action, ns/*"urn:schemas-upnp-org:service:WANIPv6FirewallControl:1"*/,
 			packets, action);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+		return;
+	}
 	BuildSendAndCloseSoapResp(h, body, bodylen);
 }
 #endif
@@ -2211,14 +2603,14 @@ SendSetupMessage(struct upnphttp * h, const char * action, const char * ns)
 	if(ProtocolType == NULL || InMessage == NULL)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 402, "Invalid Args");
+		SoapError(h, UPNP_ERR_402_INVALID_ARGS);
 		return;
 	}
 	/*if(strcmp(ProtocolType, "DeviceProtection:1") != 0)*/
 	if(strcmp(ProtocolType, "WPS") != 0)
 	{
 		ClearNameValueList(&data);
-		SoapError(h, 600, "Argument Value Invalid"); /* 703 ? */
+		SoapError(h, UPNP_ERR_600_ARGUMENT_VALUE_INVALID); /* 703 ? */
 		return;
 	}
 	/* TODO : put here code for WPS */
@@ -2226,7 +2618,13 @@ SendSetupMessage(struct upnphttp * h, const char * action, const char * ns)
 	bodylen = snprintf(body, sizeof(body), resp,
 	                   action, ns/*"urn:schemas-upnp-org:service:DeviceProtection:1"*/,
 	                   OutMessage, action);
-	BuildSendAndCloseSoapResp(h, body, bodylen);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+	} else {
+		BuildSendAndCloseSoapResp(h, body, bodylen);
+	}
 	ClearNameValueList(&data);
 }
 
@@ -2253,7 +2651,13 @@ GetSupportedProtocols(struct upnphttp * h, const char * action, const char * ns)
 	bodylen = snprintf(body, sizeof(body), resp,
 	                   action, ns/*"urn:schemas-upnp-org:service:DeviceProtection:1"*/,
 	                   ProtocolList, action);
-	BuildSendAndCloseSoapResp(h, body, bodylen);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+	} else {
+		BuildSendAndCloseSoapResp(h, body, bodylen);
+	}
 }
 
 static void
@@ -2283,14 +2687,57 @@ GetAssignedRoles(struct upnphttp * h, const char * action, const char * ns)
 	bodylen = snprintf(body, sizeof(body), resp,
 	                   action, ns/*"urn:schemas-upnp-org:service:DeviceProtection:1"*/,
 	                   RoleList, action);
-	BuildSendAndCloseSoapResp(h, body, bodylen);
+	if (bodylen < 0 || bodylen >= (int)sizeof(body)) {
+		/* snprintf() output was truncated */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes were available", bodylen, sizeof(body));
+		SoapError(h, UPNP_ERR_501_ACTION_FAILED);
+	} else {
+		BuildSendAndCloseSoapResp(h, body, bodylen);
+	}
+}
+#endif
+
+#if defined(ENABLE_AURASYNC) || defined(ENABLE_NVGFN)
+/* SoapError() lost its errDesc argument in 2.3.7; the Asus handlers below
+ * report their own error descriptions, as with 2.3.6. */
+static void
+asus_soap_error(struct upnphttp * h, int errCode, const char * errDesc)
+{
+	static const char resp[] =
+		"<s:Envelope "
+		"xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+		"s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+		"<s:Body>"
+		"<s:Fault>"
+		"<faultcode>s:Client</faultcode>"
+		"<faultstring>UPnPError</faultstring>"
+		"<detail>"
+		"<UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\">"
+		"<errorCode>%d</errorCode>"
+		"<errorDescription>%s</errorDescription>"
+		"</UPnPError>"
+		"</detail>"
+		"</s:Fault>"
+		"</s:Body>"
+		"</s:Envelope>";
+	char body[1024];
+	int bodylen;
+
+	syslog(LOG_INFO, "Returning UPnPError %d: %s", errCode, errDesc);
+	bodylen = snprintf(body, sizeof(body), resp, errCode, errDesc);
+	if(bodylen < 0)
+		bodylen = 0;
+	else if(bodylen >= (int)sizeof(body))
+		bodylen = sizeof(body) - 1;
+	BuildResp2_upnphttp(h, 500, "Internal Server Error", body, bodylen);
+	SendRespAndClose_upnphttp(h);
 }
 #endif
 
 #ifdef ENABLE_AURASYNC
 static int aa_test=0;
 static void
-Get_AURA_State(struct upnphttp * h, const char * action)
+Get_AURA_State(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2314,6 +2761,7 @@ Get_AURA_State(struct upnphttp * h, const char * action)
 
 	char body[1024];
 	int bodylen;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	tmp_str = GetValueFromNameValueList(&data, "NewGroup");
@@ -2342,12 +2790,12 @@ Get_AURA_State(struct upnphttp * h, const char * action)
 Err1:
 	ClearNameValueList(&data);
 Err2:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-Set_AURA_State(struct upnphttp * h, const char * action)
+Set_AURA_State(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2362,6 +2810,7 @@ Set_AURA_State(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	group_str = GetValueFromNameValueList(&data, "NewGroup");
@@ -2402,14 +2851,14 @@ Set_AURA_State(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 #endif
 
 #ifdef ENABLE_NVGFN
 static void
-GetQosState(struct upnphttp * h, const char * action)
+GetQosState(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2421,6 +2870,7 @@ GetQosState(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetQosState(&value) < 0) {
 		err_msg = "action fail!";
@@ -2433,12 +2883,12 @@ GetQosState(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetQosState(struct upnphttp * h, const char * action)
+SetQosState(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2451,6 +2901,7 @@ SetQosState(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	qos_state = GetValueFromNameValueList(&data, "NewQosState");
@@ -2477,12 +2928,12 @@ SetQosState(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-GetQosRule(struct upnphttp * h, const char * action)
+GetQosRule(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2499,6 +2950,7 @@ GetQosRule(struct upnphttp * h, const char * action)
 	char body[1024];
 	int bodylen;
 	NVGFN_QOS_RULE_T qos_rule;
+	UNUSED(ns);
 
 	memset(&qos_rule, 0, sizeof(NVGFN_QOS_RULE_T));
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
@@ -2527,12 +2979,12 @@ GetQosRule(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetQosRule(struct upnphttp * h, const char * action)
+SetQosRule(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2547,6 +2999,7 @@ SetQosRule(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	NewChannel = GetValueFromNameValueList(&data, "NewQosRuleChannel");
@@ -2597,11 +3050,11 @@ SetQosRule(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 static void
-GetWifiScanState(struct upnphttp * h, const char * action)
+GetWifiScanState(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2613,6 +3066,7 @@ GetWifiScanState(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetWifiScanState(&value) < 0) {
 		err_msg = "action fail!";
@@ -2625,12 +3079,12 @@ GetWifiScanState(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetWifiScanState(struct upnphttp * h, const char * action)
+SetWifiScanState(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2643,6 +3097,7 @@ SetWifiScanState(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	WifiScanState = GetValueFromNameValueList(&data, "NewWifiScanState");
@@ -2668,12 +3123,12 @@ SetWifiScanState(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-GetPacketDropCount(struct upnphttp * h, const char * action)
+GetPacketDropCount(struct upnphttp * h, const char * action, const char * ns)
 {
 	     static const char resp[] =
 		    "<u:%sResponse "
@@ -2685,6 +3140,7 @@ GetPacketDropCount(struct upnphttp * h, const char * action)
 	     int value;
 	     int bodylen;
 	     char *err_msg = "Invalid Args";
+	     UNUSED(ns);
 
 	     if (nvgfn_GetPacketDropCount(&value) < 0) {
 		     err_msg = "action fail!";
@@ -2697,12 +3153,12 @@ GetPacketDropCount(struct upnphttp * h, const char * action)
 	     return;
 
     Err:
-	     SoapError(h, 402, err_msg);
+	     asus_soap_error(h, 402, err_msg);
 	     return;
 }
 
 static void
-GetWifiScanInterval(struct upnphttp * h, const char * action)
+GetWifiScanInterval(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2714,6 +3170,7 @@ GetWifiScanInterval(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetWifiScanInterval(&value) < 0) {
 		err_msg = "action fail!";
@@ -2726,12 +3183,12 @@ GetWifiScanInterval(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetWifiScanInterval(struct upnphttp * h, const char * action)
+SetWifiScanInterval(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2744,6 +3201,7 @@ SetWifiScanInterval(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen, iInterval;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	WifiScanInterval = GetValueFromNameValueList(&data, "NewWifiScanInterval");
@@ -2771,12 +3229,12 @@ SetWifiScanInterval(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-GetDownloadBandwidth(struct upnphttp * h, const char * action)
+GetDownloadBandwidth(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2788,6 +3246,7 @@ GetDownloadBandwidth(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetDownloadBandwidth(&value) < 0) {
 		err_msg = "action fail!";
@@ -2800,12 +3259,12 @@ GetDownloadBandwidth(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetDownloadBandwidth(struct upnphttp * h, const char * action)
+SetDownloadBandwidth(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2818,6 +3277,7 @@ SetDownloadBandwidth(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen, iBandwidth;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	DownloadBandwidth = GetValueFromNameValueList(&data, "NewDownloadBandwidth");
@@ -2844,11 +3304,11 @@ SetDownloadBandwidth(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 static void
-GetDownloadBandwidthReservation(struct upnphttp * h, const char * action)
+GetDownloadBandwidthReservation(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2860,6 +3320,7 @@ GetDownloadBandwidthReservation(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetDownloadBandwidthReservation(&value) < 0) {
 		err_msg = "action fail!";
@@ -2872,12 +3333,12 @@ GetDownloadBandwidthReservation(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetDownloadBandwidthReservation(struct upnphttp * h, const char * action)
+SetDownloadBandwidthReservation(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2890,6 +3351,7 @@ SetDownloadBandwidthReservation(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen, iBandwidth;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	DownloadBandwidthReservation = GetValueFromNameValueList(&data, "NewDownloadBandwidthReservation");
@@ -2916,12 +3378,12 @@ SetDownloadBandwidthReservation(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-GetUploadBandwidth(struct upnphttp * h, const char * action)
+GetUploadBandwidth(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2933,6 +3395,7 @@ GetUploadBandwidth(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetUploadBandwidth(&value) < 0) {
 		err_msg = "action fail!";
@@ -2945,12 +3408,12 @@ GetUploadBandwidth(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetUploadBandwidth(struct upnphttp * h, const char * action)
+SetUploadBandwidth(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -2963,6 +3426,7 @@ SetUploadBandwidth(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen, iBandwidth;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	UploadBandwidth = GetValueFromNameValueList(&data, "NewUploadBandwidth");
@@ -2990,12 +3454,12 @@ SetUploadBandwidth(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-GetUploadBandwidthReservation(struct upnphttp * h, const char * action)
+GetUploadBandwidthReservation(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -3007,6 +3471,7 @@ GetUploadBandwidthReservation(struct upnphttp * h, const char * action)
 	int value;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetUploadBandwidthReservation(&value) < 0) {
 		err_msg = "action fail!";
@@ -3019,12 +3484,12 @@ GetUploadBandwidthReservation(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetUploadBandwidthReservation(struct upnphttp * h, const char * action)
+SetUploadBandwidthReservation(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -3037,6 +3502,7 @@ SetUploadBandwidthReservation(struct upnphttp * h, const char * action)
 
 	char body[512];
 	int bodylen, iBandwidth;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	UploadBandwidthReservation = GetValueFromNameValueList(&data, "NewUploadBandwidthReservation");
@@ -3064,11 +3530,11 @@ SetUploadBandwidthReservation(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 static void
-GetMcsIndex(struct upnphttp * h, const char * action)
+GetMcsIndex(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -3083,6 +3549,7 @@ GetMcsIndex(struct upnphttp * h, const char * action)
 	NVGFN_MCS_INDEX_T McsIndex;
 	int bodylen;
 	char *err_msg = "Invalid Args";
+	UNUSED(ns);
 
 	if (nvgfn_GetMcsIndex(&McsIndex) < 0) {
 		err_msg = "action fail!";
@@ -3095,12 +3562,12 @@ GetMcsIndex(struct upnphttp * h, const char * action)
 	return;
 
 Err:
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 
 static void
-SetMcsIndex(struct upnphttp * h, const char * action)
+SetMcsIndex(struct upnphttp * h, const char * action, const char * ns)
 {
 	static const char resp[] =
 		"<u:%sResponse "
@@ -3114,6 +3581,7 @@ SetMcsIndex(struct upnphttp * h, const char * action)
 	char *NewMcsIndexAuto, *NewMcsIndex, *NewMcsIndexType, *NewSpatialStreams;
 	int iMcsIndexAuto, iMcsIndex, iSpatialStreams;
 	NVGFN_MCS_INDEX_T McsIndex;
+	UNUSED(ns);
 
 	ParseNameValue(h->req_buf + h->req_contentoff, h->req_contentlen, &data);
 	NewMcsIndexAuto = GetValueFromNameValueList(&data, "NewMcsIndexAuto");
@@ -3167,7 +3635,7 @@ SetMcsIndex(struct upnphttp * h, const char * action)
 
 Err:
 	ClearNameValueList(&data);
-	SoapError(h, 402, err_msg);
+	asus_soap_error(h, 402, err_msg);
 	return;
 }
 #endif
@@ -3266,7 +3734,7 @@ soapMethods[] =
 void
 ExecuteSoapAction(struct upnphttp * h, const char * action, int n)
 {
-	char * p;
+	const char * p;
 	int i, len, methodlen;
 	char namespace[256];
 
@@ -3300,7 +3768,7 @@ ExecuteSoapAction(struct upnphttp * h, const char * action, int n)
 		syslog(LOG_NOTICE, "cannot parse SoapAction");
 	}
 
-	SoapError(h, 401, "Invalid Action");
+	SoapError(h, UPNP_ERR_401_INVALID_ACTION);
 }
 
 /* Standard Errors:
@@ -3321,9 +3789,73 @@ ExecuteSoapAction(struct upnphttp * h, const char * action, int n)
  * 800-899 	TBD 			Action-specific errors for non-standard actions.
  * 							Defined by UPnP vendor.
 */
-void
-SoapError(struct upnphttp * h, int errCode, const char * errDesc)
+static const char *
+SoapErrorDesc(int errCode)
 {
+	switch(errCode) {
+	case UPNP_ERR_401_INVALID_ACTION:
+		return "Invalid Action";
+	case UPNP_ERR_402_INVALID_ARGS:
+		return "Invalid Args";
+	case UPNP_ERR_404_INVALID_VAR:
+		return "Invalid Var";
+	case UPNP_ERR_501_ACTION_FAILED:
+		return "Action Failed";
+	case UPNP_ERR_600_ARGUMENT_VALUE_INVALID:
+		return "Argument Value Invalid";
+	case UPNP_ERR_606_ACTION_NOT_AUTHORIZED:
+		return "Action not authorized";
+	case UPNP_ERR_701_PINHOLE_SPACE_EXHAUSTED:
+		return "PinholeSpaceExhausted";
+	case UPNP_ERR_702_FIREWALL_DISABLED:
+		return "FirewallDisabled";
+	case UPNP_ERR_703_INBOUND_PINHOLE_NOT_ALLOWED:
+		return "InboundPinholeNotAllowed";
+	case UPNP_ERR_704_NO_SUCH_ENTRY:
+		return "NoSuchEntry";
+	case UPNP_ERR_705_PROTOCOL_NOT_SUPPORTED:
+		return "ProtocolNotSupported";
+	case UPNP_ERR_706_INTERNAL_PORT_WILDCARDING_NOT_ALLOWED:
+		return "InternalPortWilcardingNotAllowed";
+	case UPNP_ERR_707_PROTOCOL_WILDCARDING_NOT_ALLOWED:
+		return "ProtocolWilcardingNotAllowed";
+	case UPNP_ERR_708_WILDCARD_NOT_PERMITTED_IN_SRC_IP:
+		return "WildCardNotPermittedInSrcIP";
+	case UPNP_ERR_709_NO_TRAFFIC_RECEIVED:
+		return "NoTrafficReceived";
+	case UPNP_ERR_713_SPECIFIED_ARRAY_INDEX_INVALID:
+		return "SpecifiedArrayIndexInvalid";
+	case UPNP_ERR_714_NO_SUCH_ENTRY_IN_ARRAY:
+		return "NoSuchEntryInArray";
+	case UPNP_ERR_716_WILDCARD_NOT_PERMITTED_IN_EXT_PORT:
+		return "WildCardNotPermittedInExtPort";
+	case UPNP_ERR_718_CONFLICT_IN_MAPPING_ENTRY:
+		return "ConflictInMappingEntry";
+	case UPNP_ERR_720_INVALID_DEVICE_UUID:
+		return "InvalidDeviceUUID";
+	case UPNP_ERR_721_INVALID_SERVICE_ID:
+		return "InvalidServiceID";
+	case UPNP_ERR_726_REMOTE_HOST_ONLY_SUPPORTS_WILDCARD:
+		return "RemoteHostOnlySupportsWildcard";
+	case UPNP_ERR_728_NO_PORT_MAPS_AVAILABLE:
+		return "NoPortMapsAvailable";
+	case UPNP_ERR_729_CONFLICT_WITH_OTHER_MECHANISMS:
+		return "ConflictWithOtherMechanisms";
+	case UPNP_ERR_730_PORT_MAPPING_NOT_FOUND:
+		return "PortMappingNotFound";
+	case UPNP_ERR_731_READ_ONLY:
+		return "ReadOnly";
+	case UPNP_ERR_733_INCONSISTENT_PARAMETER:
+		return "InconsistentParameter";
+	default:
+		return "";
+	}
+}
+
+void
+SoapError(struct upnphttp * h, int errCode)
+{
+	const char * errDesc = SoapErrorDesc(errCode);
 	static const char resp[] =
 		"<s:Envelope "
 		"xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
@@ -3347,6 +3879,14 @@ SoapError(struct upnphttp * h, int errCode, const char * errDesc)
 
 	syslog(LOG_INFO, "Returning UPnPError %d: %s", errCode, errDesc);
 	bodylen = snprintf(body, sizeof(body), resp, errCode, errDesc);
+	if(bodylen < 0) {
+		syslog(LOG_ERR, "snprintf() returned %d", bodylen);
+		bodylen = 0;
+	} else if(bodylen >= (int)sizeof(body)) {
+		/* truncating */
+		syslog(LOG_WARNING, "snprintf() returned %d, %lu bytes available", bodylen, sizeof(body));
+		bodylen = sizeof(body) - 1;
+	}
 	BuildResp2_upnphttp(h, 500, "Internal Server Error", body, bodylen);
 	SendRespAndClose_upnphttp(h);
 }
