@@ -1,4 +1,4 @@
-/* Copyright (c) 2015-2019, The Tor Project, Inc. */
+/* Copyright (c) 2015-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 #include "orconfig.h"
@@ -10,6 +10,8 @@
 #include "core/or/or.h"
 #include "test/test.h"
 
+#include "app/config/config.h"
+#include "app/config/or_options_st.h"
 #include "core/mainloop/connection.h"
 #include "core/or/connection_edge.h"
 #include "feature/hs/hs_common.h"
@@ -17,10 +19,12 @@
 #include "feature/nodelist/microdesc.h"
 #include "feature/nodelist/nodelist.h"
 #include "feature/nodelist/networkstatus.h"
-#include "feature/rend/rendcache.h"
+#include "feature/relay/routermode.h"
 #include "feature/dircommon/directory.h"
 #include "core/or/connection_or.h"
 #include "lib/net/resolve.h"
+#include "lib/evloop/compat_libevent.h"
+#include "lib/evloop/token_bucket.h"
 
 #include "test/test_connection.h"
 #include "test/test_helpers.h"
@@ -32,12 +36,10 @@
 #include "feature/nodelist/routerinfo_st.h"
 #include "core/or/socks_request_st.h"
 
+#include <event2/event.h>
+
 static void * test_conn_get_basic_setup(const struct testcase_t *tc);
 static int test_conn_get_basic_teardown(const struct testcase_t *tc,
-                                        void *arg);
-
-static void * test_conn_get_rend_setup(const struct testcase_t *tc);
-static int test_conn_get_rend_teardown(const struct testcase_t *tc,
                                         void *arg);
 
 static void * test_conn_get_rsrc_setup(const struct testcase_t *tc);
@@ -116,14 +118,8 @@ test_conn_get_basic_teardown(const struct testcase_t *tc, void *arg)
     /* We didn't call tor_libevent_initialize(), so event_base was NULL,
      * so we can't rely on connection_unregister_events() use of event_del().
      */
-    if (conn->linked_conn->read_event) {
-      tor_free(conn->linked_conn->read_event);
-      conn->linked_conn->read_event = NULL;
-    }
-    if (conn->linked_conn->write_event) {
-      tor_free(conn->linked_conn->write_event);
-      conn->linked_conn->write_event = NULL;
-    }
+    tor_event_free(conn->linked_conn->read_event);
+    tor_event_free(conn->linked_conn->write_event);
 
     if (!conn->linked_conn->marked_for_close) {
       connection_close_immediate(conn->linked_conn);
@@ -145,14 +141,8 @@ test_conn_get_basic_teardown(const struct testcase_t *tc, void *arg)
   /* We didn't set the events up properly, so we can't use event_del() in
    * close_closeable_connections() > connection_free()
    * > connection_unregister_events() */
-  if (conn->read_event) {
-    tor_free(conn->read_event);
-    conn->read_event = NULL;
-  }
-  if (conn->write_event) {
-    tor_free(conn->write_event);
-    conn->write_event = NULL;
-  }
+  tor_event_free(conn->read_event);
+  tor_event_free(conn->write_event);
 
   if (!conn->marked_for_close) {
     connection_close_immediate(conn);
@@ -175,52 +165,6 @@ test_conn_get_basic_teardown(const struct testcase_t *tc, void *arg)
   /* When conn == NULL, we can't cleanup anything */
  done:
   return 0;
-}
-
-static void *
-test_conn_get_rend_setup(const struct testcase_t *tc)
-{
-  dir_connection_t *conn = DOWNCAST(dir_connection_t,
-                                    test_conn_get_connection(
-                                                    TEST_CONN_STATE,
-                                                    TEST_CONN_TYPE,
-                                                    TEST_CONN_REND_PURPOSE));
-  tt_assert(conn);
-  assert_connection_ok(&conn->base_, time(NULL));
-
-  rend_cache_init();
-
-  /* TODO: use directory_initiate_request() to do this - maybe? */
-  tor_assert(strlen(TEST_CONN_REND_ADDR) == REND_SERVICE_ID_LEN_BASE32);
-  conn->rend_data = rend_data_client_create(TEST_CONN_REND_ADDR, NULL, NULL,
-                                            REND_NO_AUTH);
-  assert_connection_ok(&conn->base_, time(NULL));
-  return conn;
-
-  /* On failure */
- done:
-  test_conn_get_rend_teardown(tc, conn);
-  /* Returning NULL causes the unit test to fail */
-  return NULL;
-}
-
-static int
-test_conn_get_rend_teardown(const struct testcase_t *tc, void *arg)
-{
-  dir_connection_t *conn = DOWNCAST(dir_connection_t, arg);
-  int rv = 0;
-
-  tt_assert(conn);
-  assert_connection_ok(&conn->base_, time(NULL));
-
-  /* avoid a last-ditch attempt to refetch the descriptor */
-  conn->base_.purpose = TEST_CONN_REND_PURPOSE_SUCCESSFUL;
-
-  /* connection_free_() cleans up rend_data */
-  rv = test_conn_get_basic_teardown(tc, arg);
- done:
-  rend_cache_free_all();
-  return rv;
 }
 
 static dir_connection_t *
@@ -312,6 +256,25 @@ test_conn_download_status_teardown(const struct testcase_t *tc, void *arg)
   return rv;
 }
 
+static void *
+test_conn_proxy_connect_setup(const struct testcase_t *tc)
+{
+  return test_conn_get_proxy_or_connection(*(unsigned int *)tc->setup_data);
+}
+
+static int
+test_conn_proxy_connect_teardown(const struct testcase_t *tc, void *arg)
+{
+  (void)tc;
+  or_connection_t *conn = arg;
+
+  tt_assert(conn);
+  assert_connection_ok(&conn->base_, time(NULL));
+
+ done:
+  return 1;
+}
+
 /* Like connection_ap_make_link(), but does much less */
 static connection_t *
 test_conn_get_linked_connection(connection_t *l_conn, uint8_t state)
@@ -348,16 +311,16 @@ static struct testcase_setup_t test_conn_get_basic_st = {
   test_conn_get_basic_setup, test_conn_get_basic_teardown
 };
 
-static struct testcase_setup_t test_conn_get_rend_st = {
-  test_conn_get_rend_setup, test_conn_get_rend_teardown
-};
-
 static struct testcase_setup_t test_conn_get_rsrc_st = {
   test_conn_get_rsrc_setup, test_conn_get_rsrc_teardown
 };
 
 static struct testcase_setup_t test_conn_download_status_st = {
   test_conn_download_status_setup, test_conn_download_status_teardown
+};
+
+static struct testcase_setup_t test_conn_proxy_connect_st = {
+  test_conn_proxy_connect_setup, test_conn_proxy_connect_teardown
 };
 
 static void
@@ -464,37 +427,6 @@ test_conn_get_basic(void *arg)
   ;
 }
 
-static void
-test_conn_get_rend(void *arg)
-{
-  dir_connection_t *conn = DOWNCAST(dir_connection_t, arg);
-  tt_assert(conn);
-  assert_connection_ok(&conn->base_, time(NULL));
-
-  tt_assert(connection_get_by_type_state_rendquery(
-                                            conn->base_.type,
-                                            conn->base_.state,
-                                            rend_data_get_address(
-                                                      conn->rend_data))
-            == TO_CONN(conn));
-  tt_assert(connection_get_by_type_state_rendquery(
-                                            TEST_CONN_TYPE,
-                                            TEST_CONN_STATE,
-                                            TEST_CONN_REND_ADDR)
-            == TO_CONN(conn));
-  tt_assert(connection_get_by_type_state_rendquery(TEST_CONN_REND_TYPE_2,
-                                                   !conn->base_.state,
-                                                   "")
-            == NULL);
-  tt_assert(connection_get_by_type_state_rendquery(TEST_CONN_REND_TYPE_2,
-                                                   !TEST_CONN_STATE,
-                                                   TEST_CONN_REND_ADDR_2)
-            == NULL);
-
- done:
-  ;
-}
-
 #define sl_is_conn_assert(sl_input, conn) \
   do {                                               \
     the_sl = (sl_input);                             \
@@ -592,7 +524,8 @@ test_conn_download_status(void *arg)
   connection_t *ap_conn = NULL;
 
   const struct testcase_t *tc = arg;
-  consensus_flavor_t usable_flavor = (consensus_flavor_t)tc->setup_data;
+  consensus_flavor_t usable_flavor =
+    networkstatus_parse_flavor_name((const char*) tc->setup_data);
 
   /* The "other flavor" trick only works if there are two flavors */
   tor_assert(N_CONSENSUS_FLAVORS == 2);
@@ -788,6 +721,64 @@ test_conn_download_status(void *arg)
   /* the teardown function removes all the connections in the global list*/;
 }
 
+static void
+test_conn_https_proxy_connect(void *arg)
+{
+  size_t sz;
+  char *buf = NULL;
+  or_connection_t *conn = arg;
+
+  MOCK(connection_or_change_state, mock_connection_or_change_state);
+
+  tt_int_op(conn->base_.proxy_state, OP_EQ, PROXY_HTTPS_WANT_CONNECT_OK);
+
+  buf = buf_get_contents(conn->base_.outbuf, &sz);
+  tt_str_op(buf, OP_EQ, "CONNECT 127.0.0.1:12345 HTTP/1.0\r\n\r\n");
+
+ done:
+  UNMOCK(connection_or_change_state);
+  tor_free(buf);
+}
+
+static int handshake_start_called = 0;
+
+static int
+handshake_start(or_connection_t *conn, int receiving)
+{
+  (void)receiving;
+
+  tor_assert(conn);
+
+  handshake_start_called = 1;
+  return 0;
+}
+
+static void
+test_conn_haproxy_proxy_connect(void *arg)
+{
+  size_t sz;
+  char *buf = NULL;
+  or_connection_t *conn = arg;
+
+  MOCK(connection_or_change_state, mock_connection_or_change_state);
+  MOCK(connection_tls_start_handshake, handshake_start);
+
+  tt_int_op(conn->base_.proxy_state, OP_EQ, PROXY_HAPROXY_WAIT_FOR_FLUSH);
+
+  buf = buf_get_contents(conn->base_.outbuf, &sz);
+  tt_str_op(buf, OP_EQ, "PROXY TCP4 0.0.0.0 127.0.0.1 0 12345\r\n");
+
+  connection_or_finished_flushing(conn);
+
+  tt_int_op(conn->base_.proxy_state, OP_EQ, PROXY_CONNECTED);
+  tt_int_op(handshake_start_called, OP_EQ, 1);
+
+ done:
+  UNMOCK(connection_or_change_state);
+  UNMOCK(connection_tls_start_handshake);
+  tor_free(buf);
+}
+
 static node_t test_node;
 
 static node_t *
@@ -800,10 +791,8 @@ mock_node_get_mutable_by_id(const char *digest)
   test_node.ri = &node_ri;
   memset(test_node.identity, 'c', sizeof(test_node.identity));
 
-  tor_addr_t ipv4_addr;
-  tor_addr_parse(&ipv4_addr, "18.0.0.1");
-  node_ri.addr = tor_addr_to_ipv4h(&ipv4_addr);
-  node_ri.or_port = 1;
+  tor_addr_parse(&node_ri.ipv4_addr, "18.0.0.1");
+  node_ri.ipv4_orport = 1;
 
   return &test_node;
 }
@@ -830,7 +819,9 @@ test_failed_orconn_tracker(void *arg)
 
   /* Prepare the OR connection that will be used in this test */
   or_connection_t or_conn;
-  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&or_conn.real_addr, "18.0.0.1"));
+  memset(&or_conn, 0, sizeof(or_conn));
+  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&or_conn.canonical_orport.addr,
+                                          "18.0.0.1"));
   tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&or_conn.base_.addr, "18.0.0.1"));
   or_conn.base_.port = 1;
   memset(or_conn.identity_digest, 'c', sizeof(or_conn.identity_digest));
@@ -881,22 +872,696 @@ test_failed_orconn_tracker(void *arg)
   ;
 }
 
+static void
+test_conn_describe(void *arg)
+{
+  (void)arg;
+  or_options_t *options = get_options_mutable();
+  options->SafeLogging_ = SAFELOG_SCRUB_ALL;
+
+  // Let's start with a listener connection since they're simple.
+  connection_t *conn = connection_new(CONN_TYPE_OR_LISTENER, AF_INET);
+  tor_addr_parse(&conn->addr, "44.22.11.11");
+  conn->port = 80;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR listener connection (ready) on 44.22.11.11:80");
+  // If the address is unspec, we should still work.
+  tor_addr_make_unspec(&conn->addr);
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR listener connection (ready) on <unset>:80");
+  // Try making the address null.
+  tor_addr_make_null(&conn->addr, AF_INET);
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR listener connection (ready) on 0.0.0.0:80");
+  // What if the address is uninitialized? (This can happen if we log about the
+  // connection before we set the address.)
+  memset(&conn->addr, 0, sizeof(conn->addr));
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR listener connection (ready) on <unset>:80");
+  connection_free_minimal(conn);
+
+  // Try a unix socket.
+  conn = connection_new(CONN_TYPE_CONTROL_LISTENER, AF_UNIX);
+  conn->address = tor_strdup("/a/path/that/could/exist");
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "Control listener connection (ready) on /a/path/that/could/exist");
+  connection_free_minimal(conn);
+
+  // Try an IPv6 address.
+  conn = connection_new(CONN_TYPE_AP_LISTENER, AF_INET6);
+  tor_addr_parse(&conn->addr, "ff00::3");
+  conn->port = 9050;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "Socks listener connection (ready) on [ff00::3]:9050");
+  connection_free_minimal(conn);
+
+  // Now let's mess with exit connections.  They have some special issues.
+  options->SafeLogging_ = SAFELOG_SCRUB_NONE;
+  conn = connection_new(CONN_TYPE_EXIT, AF_INET);
+  // If address and state are unset, we should say SOMETHING.
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "Exit connection (uninitialized) to <unset> (DNS lookup pending)");
+  // Now suppose that the address is set but we haven't resolved the hostname.
+  conn->port = 443;
+  conn->address = tor_strdup("www.torproject.org");
+  conn->state = EXIT_CONN_STATE_RESOLVING;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "Exit connection (waiting for dest info) to "
+            "www.torproject.org:443 (DNS lookup pending)");
+  //  Now give it a hostname!
+  tor_addr_parse(&conn->addr, "192.168.8.8");
+  conn->state = EXIT_CONN_STATE_OPEN;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "Exit connection (open) to 192.168.8.8:443");
+  // But what if safelogging is on?
+  options->SafeLogging_ = SAFELOG_SCRUB_RELAY;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "Exit connection (open) to [scrubbed]");
+  connection_free_minimal(conn);
+
+  // Now at last we look at OR addresses, which are complicated.
+  conn = connection_new(CONN_TYPE_OR, AF_INET6);
+  conn->state = OR_CONN_STATE_OPEN;
+  conn->port = 8080;
+  tor_addr_parse(&conn->addr, "[ffff:3333:1111::2]");
+  // This should get scrubbed, since the lack of a set ID means we might be
+  // talking to a client.
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR connection (open) with [scrubbed]");
+  // But now suppose we aren't safelogging? We'll get the address then.
+  options->SafeLogging_ = SAFELOG_SCRUB_NONE;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR connection (open) with [ffff:3333:1111::2]:8080");
+  // Suppose we have an ID, so we know it isn't a client.
+  TO_OR_CONN(conn)->identity_digest[3] = 7;
+  options->SafeLogging_ = SAFELOG_SCRUB_RELAY; // back to safelogging.
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR connection (open) with [ffff:3333:1111::2]:8080 "
+            "ID=<none> RSA_ID=0000000700000000000000000000000000000000");
+  // Add a 'canonical address' that is the same as the one we have.
+  tor_addr_parse(&TO_OR_CONN(conn)->canonical_orport.addr,
+                 "[ffff:3333:1111::2]");
+  TO_OR_CONN(conn)->canonical_orport.port = 8080;
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR connection (open) with [ffff:3333:1111::2]:8080 "
+            "ID=<none> RSA_ID=0000000700000000000000000000000000000000");
+  // Add a different 'canonical address'
+  tor_addr_parse(&TO_OR_CONN(conn)->canonical_orport.addr,
+                 "[ffff:3333:1111::8]");
+  tt_str_op(connection_describe(conn), OP_EQ,
+            "OR connection (open) with [ffff:3333:1111::2]:8080 "
+            "ID=<none> RSA_ID=0000000700000000000000000000000000000000 "
+            "canonical_addr=[ffff:3333:1111::8]:8080");
+
+  // Clear identity_digest so that free_minimal won't complain.
+  memset(TO_OR_CONN(conn)->identity_digest, 0, DIGEST_LEN);
+
+ done:
+  connection_free_minimal(conn);
+}
+
+/* Keep closed connections available so tests can inspect cleared indices. */
+static void
+mock_keep_closed_connection(connection_t *conn)
+{
+  (void)conn;
+}
+
+static connection_t *
+new_list_test_connection(int linked)
+{
+  connection_t *conn = TO_CONN(dir_connection_new(AF_INET));
+  conn->state = DIR_CONN_STATE_SERVER_WRITING;
+  conn->purpose = DIR_PURPOSE_SERVER;
+  conn->linked = linked;
+  return conn;
+}
+
+/* Called while connection_free_ is mocked to retain the closed objects. */
+static void
+free_list_test_connections(connection_t **conns, unsigned n)
+{
+  for (unsigned i = 0; i < n; ++i) {
+    if (!conns[i])
+      continue;
+    conns[i]->hold_open_until_flushed = 0;
+    buf_clear(conns[i]->outbuf);
+    if (!conns[i]->marked_for_close)
+      connection_mark_for_close(conns[i]);
+  }
+  close_closeable_connections();
+  UNMOCK(connection_free_);
+  for (unsigned i = 0; i < n; ++i)
+    connection_free(conns[i]);
+}
+
+static void
+test_conn_list_indices(void *arg)
+{
+  (void)arg;
+  connection_t *conns[3] = { NULL, NULL, NULL };
+  tor_init_connection_lists();
+  MOCK(connection_free_, mock_keep_closed_connection);
+
+  for (unsigned i = 0; i < ARRAY_LENGTH(conns); ++i) {
+    conns[i] = new_list_test_connection(1);
+    tt_int_op(conns[i]->conn_array_index, OP_EQ, -1);
+    tt_int_op(conns[i]->closeable_list_index, OP_EQ, -1);
+    tt_int_op(conns[i]->active_linked_list_index, OP_EQ, -1);
+    tt_assert(!connection_in_array(conns[i]));
+    tt_assert(!connection_is_on_closeable_list(conns[i]));
+    tt_int_op(connection_add(conns[i]), OP_EQ, 0);
+    connection_start_reading(conns[i]);
+    tt_int_op(conns[i]->active_linked_list_index, OP_EQ, i);
+  }
+
+  /* Removing the middle entry moves the last entry into its slot. Repeated
+   * starts and stops must neither duplicate entries nor remove them twice. */
+  connection_stop_reading(conns[1]);
+  connection_stop_reading(conns[1]);
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, -1);
+  tt_int_op(conns[2]->active_linked_list_index, OP_EQ, 1);
+  connection_start_reading(conns[2]);
+  connection_start_reading(conns[1]);
+  connection_start_reading(conns[1]);
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, 2);
+  connection_stop_reading(conns[1]);
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, -1);
+
+  tt_int_op(connection_remove(conns[1]), OP_EQ, 0);
+  tt_int_op(conns[1]->conn_array_index, OP_EQ, -1);
+  tt_assert(!connection_in_array(conns[1]));
+  tt_int_op(conns[2]->conn_array_index, OP_EQ, 1);
+  tt_assert(connection_in_array(conns[2]));
+  tt_int_op(connection_add(conns[1]), OP_EQ, 0);
+  tt_int_op(conns[1]->conn_array_index, OP_EQ, 2);
+  tt_int_op(connection_remove(conns[1]), OP_EQ, 0);
+  tt_int_op(conns[1]->conn_array_index, OP_EQ, -1);
+
+ done:
+  free_list_test_connections(conns, ARRAY_LENGTH(conns));
+}
+
+#ifndef ALL_BUGS_ARE_FATAL
+/* Exercise recovery and object lifetime, rather than diagnostic wording. */
+static void
+test_conn_list_index_recovery(void *arg)
+{
+  (void)arg;
+  connection_t *conns[4] = { NULL, NULL, NULL, NULL };
+  tor_init_connection_lists();
+  MOCK(connection_free_, mock_keep_closed_connection);
+  tor_capture_bugs_(16);
+  for (unsigned i = 0; i < 3; ++i) {
+    conns[i] = new_list_test_connection(1);
+    tt_int_op(connection_add(conns[i]), OP_EQ, 0);
+    connection_start_reading(conns[i]);
+  }
+
+  /* An index pointing at another connection must not remove that entry. */
+  conns[1]->active_linked_list_index = 0;
+  connection_stop_reading(conns[1]);
+  tt_int_op(conns[0]->active_linked_list_index, OP_EQ, 0);
+  tt_int_op(conns[2]->active_linked_list_index, OP_EQ, 1);
+  conns[0]->active_on_link = 0;
+  connection_start_reading(conns[0]);
+  connection_start_reading(conns[1]);
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, 2);
+
+  /* Recover a lost index, and an active flag with no list entry. */
+  conns[2]->active_linked_list_index = -1;
+  connection_stop_reading(conns[2]);
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, 1);
+  conns[2]->active_on_link = 1;
+  connection_stop_reading(conns[2]);
+  tt_assert(!conns[2]->active_on_link);
+
+  conns[1]->conn_array_index = 0;
+  tt_int_op(connection_remove(conns[1]), OP_EQ, 0);
+  tt_assert(connection_in_array(conns[0]));
+  tt_int_op(conns[2]->conn_array_index, OP_EQ, 1);
+  conns[1]->conn_array_index = 100;
+  tt_assert(!connection_in_array(conns[1]));
+  tt_int_op(conns[1]->conn_array_index, OP_EQ, -1);
+  conns[2]->conn_array_index = -1;
+  tt_int_op(connection_remove(conns[2]), OP_EQ, 0);
+
+  for (unsigned i = 0; i < 3; ++i)
+    connection_mark_for_close(conns[i]);
+  conns[0]->closeable_list_index = 100;
+  tt_assert(connection_is_on_closeable_list(conns[0]));
+  tt_int_op(conns[0]->closeable_list_index, OP_EQ, 0);
+  add_connection_to_closeable_list(conns[0]); /* must not duplicate it */
+  conns[0]->closeable_list_index = -1;
+  close_closeable_connections();
+  for (unsigned i = 0; i < 3; ++i) {
+    tt_int_op(conns[i]->conn_array_index, OP_EQ, -1);
+    tt_int_op(conns[i]->closeable_list_index, OP_EQ, -1);
+    tt_int_op(conns[i]->active_linked_list_index, OP_EQ, -1);
+  }
+
+  /* Direct free must remove unexpected active membership before freeing. */
+  conns[3] = new_list_test_connection(1);
+  tt_int_op(connection_add(conns[3]), OP_EQ, 0);
+  connection_start_reading(conns[3]);
+  tt_int_op(conns[3]->active_linked_list_index, OP_EQ, 0);
+  tt_int_op(connection_remove(conns[3]), OP_EQ, 0);
+  connection_free___real(conns[3]);
+  conns[3] = NULL;
+
+ done:
+  free_list_test_connections(conns, ARRAY_LENGTH(conns));
+  tor_end_capture_bugs_();
+}
+#endif /* !defined(ALL_BUGS_ARE_FATAL) */
+
+static connection_t *close_on_linked_wakeup;
+
+static void
+mock_read_and_queue_close(connection_t *conn)
+{
+  connection_start_reading__real(conn);
+  if (close_on_linked_wakeup) {
+    connection_mark_for_close(close_on_linked_wakeup);
+    close_on_linked_wakeup = NULL;
+  }
+}
+
+static void
+test_conn_linked_list_teardown(void *arg)
+{
+  (void)arg;
+  connection_t *conns[3] = { NULL, NULL, NULL };
+  tor_init_connection_lists();
+  MOCK(connection_free_, mock_keep_closed_connection);
+  for (unsigned i = 0; i < ARRAY_LENGTH(conns); ++i) {
+    conns[i] = new_list_test_connection(1);
+    tt_int_op(connection_add(conns[i]), OP_EQ, 0);
+  }
+  connection_link_connections(conns[0], conns[1]);
+  connection_start_reading(conns[1]);
+  connection_start_reading(conns[2]);
+
+  /* Unlinking the first connection wakes its peer. Queue another closure in
+   * that callback, before the first connection leaves the closeable list. */
+  close_on_linked_wakeup = conns[2];
+  MOCK(connection_start_reading, mock_read_and_queue_close);
+  connection_mark_for_close(conns[0]);
+  tt_int_op(conns[0]->closeable_list_index, OP_EQ, 0);
+  close_closeable_connections();
+  tt_ptr_op(close_on_linked_wakeup, OP_EQ, NULL);
+  tt_ptr_op(conns[1]->linked_conn, OP_EQ, NULL);
+  tt_assert(conns[1]->active_on_link);
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, 0);
+  tt_int_op(conns[1]->conn_array_index, OP_EQ, 0);
+  for (unsigned i = 0; i < ARRAY_LENGTH(conns); i += 2) {
+    tt_int_op(conns[i]->conn_array_index, OP_EQ, -1);
+    tt_int_op(conns[i]->closeable_list_index, OP_EQ, -1);
+    tt_int_op(conns[i]->active_linked_list_index, OP_EQ, -1);
+    tt_assert(!conns[i]->active_on_link);
+  }
+  connection_mark_for_close(conns[1]);
+  close_closeable_connections();
+  tt_int_op(conns[1]->active_linked_list_index, OP_EQ, -1);
+  tt_int_op(smartlist_len(get_connection_array()), OP_EQ, 0);
+
+ done:
+  close_on_linked_wakeup = NULL;
+  UNMOCK(connection_start_reading);
+  free_list_test_connections(conns, ARRAY_LENGTH(conns));
+}
+
+static void
+test_conn_closeable_list_delayed(void *arg)
+{
+  (void)arg;
+  connection_t *conns[3] = { NULL, NULL, NULL };
+  tor_socket_t sockets[2] = { TOR_INVALID_SOCKET, TOR_INVALID_SOCKET };
+  tor_init_connection_lists();
+  MOCK(connection_free_, mock_keep_closed_connection);
+  connection_bucket_init();
+  token_bucket_rw_dec_write(&global_bucket,
+                            token_bucket_rw_get_write(&global_bucket));
+  tt_int_op(tor_socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), OP_EQ, 0);
+  for (unsigned i = 0; i < ARRAY_LENGTH(conns); ++i) {
+    conns[i] = new_list_test_connection(i != 0);
+    if (i == 0) {
+      conns[i]->s = sockets[0];
+      sockets[0] = TOR_INVALID_SOCKET;
+      conns[i]->always_rate_limit_as_remote = 1;
+    }
+    tt_int_op(connection_add(conns[i]), OP_EQ, 0);
+    connection_mark_for_close(conns[i]);
+    tt_int_op(conns[i]->closeable_list_index, OP_EQ, i);
+  }
+  conns[0]->hold_open_until_flushed = 1;
+  buf_add(conns[0]->outbuf, "x", 1);
+
+  /* Keep the first entry pending while removing the middle and last entries.
+   * The connection moved into the middle slot must still be closed. */
+  close_closeable_connections();
+  tt_assert(connection_in_array(conns[0]));
+  tt_assert(connection_is_on_closeable_list(conns[0]));
+  tt_int_op(conns[0]->closeable_list_index, OP_EQ, 0);
+  for (unsigned i = 1; i < ARRAY_LENGTH(conns); ++i) {
+    tt_int_op(conns[i]->conn_array_index, OP_EQ, -1);
+    tt_int_op(conns[i]->closeable_list_index, OP_EQ, -1);
+  }
+  buf_clear(conns[0]->outbuf);
+  close_closeable_connections();
+  tt_int_op(conns[0]->closeable_list_index, OP_EQ, -1);
+  tt_int_op(smartlist_len(get_connection_array()), OP_EQ, 0);
+
+ done:
+  free_list_test_connections(conns, ARRAY_LENGTH(conns));
+  for (unsigned i = 0; i < ARRAY_LENGTH(sockets); ++i) {
+    if (SOCKET_OK(sockets[i]))
+      tor_close_socket(sockets[i]);
+  }
+}
+
+#ifndef COCCI
 #define CONNECTION_TESTCASE(name, fork, setup)                           \
   { #name, test_conn_##name, fork, &setup, NULL }
 
+#define STR(x) #x
 /* where arg is an expression (constant, variable, compound expression) */
-#define CONNECTION_TESTCASE_ARG(name, fork, setup, arg)                  \
-  { #name "_" #arg, test_conn_##name, fork, &setup, (void *)arg }
+#define CONNECTION_TESTCASE_ARG(name, extra, fork, setup, arg)          \
+  { STR(name)"/"extra,                                                  \
+      test_conn_##name,                                                 \
+      (fork),                                                           \
+      &(setup),                                                         \
+      (void *)(arg) }
+#endif /* !defined(COCCI) */
+
+static const unsigned int PROXY_CONNECT_ARG = PROXY_CONNECT;
+static const unsigned int PROXY_HAPROXY_ARG = PROXY_HAPROXY;
+
+static unsigned int retry_writers_armed;
+static unsigned int retry_readers_armed;
+
+static void
+mock_arm_retry_reader(connection_t *conn)
+{
+  (void)conn;
+  ++retry_readers_armed;
+}
+
+static void
+mock_arm_retry_writer(connection_t *conn)
+{
+  (void)conn;
+  ++retry_writers_armed;
+}
+
+static void
+record_handshake_retry(evutil_socket_t fd, short events, void *arg)
+{
+  (void)fd;
+  (void)events;
+  ++*(unsigned int *)arg;
+}
+
+/** Read and write attempts rotate independently across OR handshakes. */
+static void
+test_conn_prioritize_handshake_retry(void *arg)
+{
+  (void)arg;
+  enum {
+    OPEN_RELAY, TLS_HANDSHAKING, WAIT_VERSIONS, FIRST, SECOND, OUTBOUND,
+    EMPTY, N_CONNECTIONS
+  };
+  connection_t *conns[N_CONNECTIONS] = {0};
+  unsigned int attempts[N_CONNECTIONS] = {0};
+  unsigned int reads[N_CONNECTIONS] = {0};
+  struct event_base *base = event_base_new();
+  smartlist_t *connections = get_connection_array();
+  or_options_t *options = get_options_mutable();
+
+  MOCK(connection_start_reading, mock_arm_retry_reader);
+  MOCK(connection_start_writing, mock_arm_retry_writer);
+  tt_assert(base);
+  for (int i = 0; i < N_CONNECTIONS; ++i) {
+    or_connection_t *or_conn = or_connection_new(CONN_TYPE_OR, AF_INET);
+    connection_t *conn = conns[i] = TO_CONN(or_conn);
+    conn->state = i == OPEN_RELAY ? OR_CONN_STATE_OPEN :
+                                  OR_CONN_STATE_OR_HANDSHAKING_V3;
+    if (i == TLS_HANDSHAKING)
+      conn->state = OR_CONN_STATE_TLS_HANDSHAKING;
+    if (i == WAIT_VERSIONS)
+      conn->state = OR_CONN_STATE_SERVER_VERSIONS_WAIT;
+    or_conn->is_outgoing = i == OUTBOUND;
+    if (i != EMPTY)
+      buf_add(conn->outbuf, "x", 1);
+    conn->write_event = tor_event_new(base, -1, 0, record_handshake_retry,
+                                      &attempts[i]);
+    tt_assert(conn->write_event);
+    conn->read_event = tor_event_new(base, -1, 0, record_handshake_retry,
+                                     &reads[i]);
+    tt_assert(conn->read_event);
+    smartlist_add(connections, conn);
+  }
+
+  /* Each round drives one reenable_blocked_connections_cb() tick while the
+   * static rotation cursors persist across rounds. FIRST and EMPTY leave
+   * read_blocked_on_bw unset so read and write rotation diverge. */
+  const struct {
+    int orport_set;
+    int bridge_relay;
+    int expected_write;
+    int expected_read;
+    bool mark_second_closing;
+    bool shrink_list;
+  } rounds[] = {
+    /* Client mode: no early read or write activation. */
+    { 0, 0, -1, -1, false, false },
+    /* Bridge relay: excluded by public_server_mode(). */
+    { 1, 1, -1, -1, false, false },
+    /* Public relay: independent read/write rotation and wrap-around. */
+    { 1, 0, FIRST, WAIT_VERSIONS, false, false },
+    { 1, 0, SECOND, SECOND, false, false },
+    { 1, 0, OUTBOUND, OUTBOUND, false, false },
+    { 1, 0, FIRST, WAIT_VERSIONS, false, false },
+    /* Skip a marked_for_close handshake for both read and write slots. */
+    { 1, 0, OUTBOUND, OUTBOUND, true, false },
+    /* Shrink list below saved cursors (OUTBOUND + 1); clamp and wrap to 0. */
+    { 1, 0, FIRST, WAIT_VERSIONS, false, true },
+  };
+  for (size_t round = 0; round < ARRAY_LENGTH(rounds); ++round) {
+    options->ORPort_set = rounds[round].orport_set;
+    options->BridgeRelay = rounds[round].bridge_relay;
+    conns[SECOND]->marked_for_close = rounds[round].mark_second_closing;
+    if (rounds[round].shrink_list) {
+      smartlist_pop_last(connections);
+      smartlist_pop_last(connections);
+    }
+    const int n_active = smartlist_len(connections);
+    const unsigned int expect_readers =
+      n_active > EMPTY ? (unsigned int)(n_active - 2) :
+                         (unsigned int)(n_active - 1);
+
+    retry_writers_armed = 0;
+    memset(attempts, 0, sizeof(attempts));
+    retry_readers_armed = 0;
+    memset(reads, 0, sizeof(reads));
+    for (int i = 0; i < n_active; ++i) {
+      conns[i]->write_blocked_on_bw = 1;
+      conns[i]->read_blocked_on_bw = i != FIRST && i != EMPTY;
+    }
+
+    reenable_blocked_connections_cb(NULL, NULL);
+    tt_int_op(event_base_loop(base, EVLOOP_NONBLOCK), OP_GE, 0);
+    tt_uint_op(retry_readers_armed, OP_EQ, expect_readers);
+    tt_uint_op(retry_writers_armed, OP_EQ, (unsigned int)n_active);
+    for (int i = 0; i < n_active; ++i) {
+      const bool early_retry =
+        have_module_relay() && i == rounds[round].expected_write;
+      const bool early_read =
+        have_module_relay() && i == rounds[round].expected_read;
+      tt_uint_op(reads[i], OP_EQ, early_read);
+      tt_uint_op(conns[i]->read_blocked_on_bw, OP_EQ, 0);
+      tt_uint_op(attempts[i], OP_EQ, early_retry);
+      tt_uint_op(conns[i]->write_blocked_on_bw, OP_EQ, 0);
+    }
+  }
+
+ done:
+  UNMOCK(connection_start_reading);
+  UNMOCK(connection_start_writing);
+  smartlist_clear(connections);
+  for (int i = 0; i < N_CONNECTIONS; ++i) {
+    if (conns[i]) {
+      tor_event_free(conns[i]->read_event);
+      tor_event_free(conns[i]->write_event);
+      connection_free_minimal(conns[i]);
+    }
+  }
+  if (base)
+    event_base_free(base);
+}
+
+/** The single early OR handshake write slot can borrow up to the remaining
+ * headroom above -4096 against drained global buckets. */
+static void
+test_conn_prioritize_handshake_write_borrow(void *arg)
+{
+  (void)arg;
+  connection_t *conns[2] = {0};
+  unsigned int attempts[2] = {0};
+  struct event_base *base = event_base_new();
+  smartlist_t *connections = get_connection_array();
+  or_options_t *options = get_options_mutable();
+  const time_t now = approx_time();
+  char payload[8192];
+  memset(payload, 'x', sizeof(payload));
+
+  options->ORPort_set = 1;
+  options->BridgeRelay = 0;
+  options->BandwidthRate = 100000;
+  options->BandwidthBurst = 100000;
+  options->TokenBucketRefillInterval = 100;
+  connection_bucket_init();
+
+  MOCK(connection_start_reading, mock_arm_retry_reader);
+  MOCK(connection_start_writing, mock_arm_retry_writer);
+  tt_assert(base);
+
+  for (int i = 0; i < 2; ++i) {
+    or_connection_t *or_conn = or_connection_new(CONN_TYPE_OR, AF_INET);
+    connection_t *conn = conns[i] = TO_CONN(or_conn);
+    conn->state = OR_CONN_STATE_OR_HANDSHAKING_V3;
+    conn->always_rate_limit_as_remote = 1;
+    buf_add(conn->outbuf, payload, i == 0 ? 8192 : 2048);
+    conn->write_event = tor_event_new(base, -1, 0, record_handshake_retry,
+                                      &attempts[i]);
+    tt_assert(conn->write_event);
+    smartlist_add(connections, conn);
+  }
+
+  /* Drain global write buckets to -22 (typical KIST TLS framing overshoot). */
+  connection_buckets_decrement(conns[0], now, 0, 100022);
+  tt_int_op(connection_bucket_write_limit(conns[0], now), OP_EQ, 0);
+  tt_int_op(connection_bucket_write_limit(conns[1], now), OP_EQ, 0);
+
+  /* Round 1: conns[0] is selected. Unselected conns[1] cannot borrow or
+   * consume conns[0]'s grant; conns[0] borrows remaining headroom (4074)
+   * once. */
+  conns[0]->write_blocked_on_bw = 1;
+  conns[1]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  tt_int_op(connection_early_handshake_write_limit(conns[1], 0, now),
+            OP_EQ, 0);
+  tt_int_op(connection_early_handshake_write_limit(conns[0], 0, now),
+            OP_EQ, have_module_relay() ? 4074 : 0);
+  tt_int_op(connection_early_handshake_write_limit(conns[0], 0, now),
+            OP_EQ, 0);
+
+  /* Debiting 2100 leaves global_bucket at -2122; normal traffic still sees 0,
+   * and conns[1] is clamped to the remaining 1974 bytes above -4096. */
+  connection_buckets_decrement(conns[0], now, 0, 2100);
+  tt_int_op(connection_bucket_write_limit(conns[0], now), OP_EQ, 0);
+  conns[0]->write_blocked_on_bw = 1;
+  conns[1]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  tt_int_op(connection_early_handshake_write_limit(conns[1], 0, now),
+            OP_EQ, have_module_relay() ? 1974 : 0);
+
+  /* Debiting the remaining 1974 hits -4096; further borrows are refused. */
+  connection_buckets_decrement(conns[1], now, 0, 1974);
+  conns[0]->write_blocked_on_bw = 1;
+  conns[1]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  tt_int_op(connection_early_handshake_write_limit(conns[0], 0, now),
+            OP_EQ, 0);
+
+  /* Once refills restore the bucket to 63 bytes, conns[1] raises a tiny
+   * positive allowance up to its 2048-byte outbuf. */
+  connection_bucket_init();
+  connection_buckets_decrement(conns[0], now, 0, 100000 - 63);
+  conns[0]->write_blocked_on_bw = 1;
+  conns[1]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  tt_int_op(connection_early_handshake_write_limit(conns[1], 63, now),
+            OP_EQ, have_module_relay() ? 2048 : 63);
+
+  /* Asymmetric RelayBandwidthRate: global_bucket stays positive (+49500)
+   * while global_relayed_bucket drops to -500, clamping borrow to 3596. */
+  options->RelayBandwidthRate = 50000;
+  options->RelayBandwidthBurst = 50000;
+  connection_bucket_init();
+  connection_buckets_decrement(conns[0], now, 0, 50500);
+  conns[0]->write_blocked_on_bw = 1;
+  conns[1]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  tt_int_op(connection_early_handshake_write_limit(conns[0], 0, now),
+            OP_EQ, have_module_relay() ? 3596 : 0);
+  options->RelayBandwidthRate = 0;
+  options->RelayBandwidthBurst = 0;
+
+  /* Transitioning to OPEN revokes borrow eligibility before dispatch. */
+  connection_bucket_init();
+  connection_buckets_decrement(conns[0], now, 0, 100000);
+  conns[0]->write_blocked_on_bw = 1;
+  conns[1]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  conns[1]->state = OR_CONN_STATE_OPEN;
+  tt_int_op(connection_early_handshake_write_limit(conns[1], 0, now),
+            OP_EQ, 0);
+
+  /* Teardown while selected clears the one-shot pointer safely. */
+  conns[0]->write_blocked_on_bw = 1;
+  reenable_blocked_connections_cb(NULL, NULL);
+  tt_int_op(connection_has_early_handshake_write(), OP_EQ,
+            have_module_relay());
+  smartlist_clear(connections);
+  tor_event_free(conns[0]->write_event);
+  connection_free_minimal(conns[0]);
+  conns[0] = NULL;
+  tt_assert(!connection_has_early_handshake_write());
+
+ done:
+  UNMOCK(connection_start_reading);
+  UNMOCK(connection_start_writing);
+  smartlist_clear(connections);
+  for (int i = 0; i < 2; ++i) {
+    if (conns[i]) {
+      tor_event_free(conns[i]->write_event);
+      connection_free_minimal(conns[i]);
+    }
+  }
+  if (base)
+    event_base_free(base);
+}
 
 struct testcase_t connection_tests[] = {
+  { "prioritize_handshake_retry", test_conn_prioritize_handshake_retry,
+    TT_FORK, NULL, NULL },
+  { "prioritize_handshake_write_borrow",
+    test_conn_prioritize_handshake_write_borrow, TT_FORK, NULL, NULL },
+  { "list_indices", test_conn_list_indices, TT_FORK, NULL, NULL },
+#ifndef ALL_BUGS_ARE_FATAL
+  { "list_index_recovery", test_conn_list_index_recovery,
+    TT_FORK, NULL, NULL },
+#endif /* !defined(ALL_BUGS_ARE_FATAL) */
+  { "linked_list_teardown", test_conn_linked_list_teardown,
+    TT_FORK, NULL, NULL },
+  { "closeable_list_delayed", test_conn_closeable_list_delayed,
+    TT_FORK, NULL, NULL },
   CONNECTION_TESTCASE(get_basic, TT_FORK, test_conn_get_basic_st),
-  CONNECTION_TESTCASE(get_rend,  TT_FORK, test_conn_get_rend_st),
   CONNECTION_TESTCASE(get_rsrc,  TT_FORK, test_conn_get_rsrc_st),
-  CONNECTION_TESTCASE_ARG(download_status,  TT_FORK,
-                          test_conn_download_status_st, FLAV_MICRODESC),
-  CONNECTION_TESTCASE_ARG(download_status,  TT_FORK,
-                          test_conn_download_status_st, FLAV_NS),
-//CONNECTION_TESTCASE(func_suffix, TT_FORK, setup_func_pair),
+
+  CONNECTION_TESTCASE_ARG(download_status, "microdesc", TT_FORK,
+                          test_conn_download_status_st, "microdesc"),
+  CONNECTION_TESTCASE_ARG(download_status, "ns", TT_FORK,
+                          test_conn_download_status_st, "ns"),
+
+  CONNECTION_TESTCASE_ARG(https_proxy_connect, "https", TT_FORK,
+                          test_conn_proxy_connect_st, &PROXY_CONNECT_ARG),
+  CONNECTION_TESTCASE_ARG(haproxy_proxy_connect, "haproxy", TT_FORK,
+                          test_conn_proxy_connect_st, &PROXY_HAPROXY_ARG),
+
+  //CONNECTION_TESTCASE(func_suffix, TT_FORK, setup_func_pair),
   { "failed_orconn_tracker", test_failed_orconn_tracker, TT_FORK, NULL, NULL },
+  { "describe", test_conn_describe, TT_FORK, NULL, NULL },
   END_OF_TESTCASES
 };

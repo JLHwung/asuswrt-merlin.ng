@@ -1,4 +1,4 @@
-/* Copyright (c) 2007-2019, The Tor Project, Inc. */
+/* Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -30,9 +30,9 @@
 #include "core/or/or.h"
 
 #include "ht.h"
-#include "lib/container/buffers.h"
+#include "lib/buf/buffers.h"
 #include "app/config/config.h"
-#include "feature/control/control.h"
+#include "feature/control/control_events.h"
 #include "feature/client/dnsserv.h"
 #include "core/or/dos.h"
 #include "lib/geoip/geoip.h"
@@ -141,14 +141,14 @@ clientmap_entries_eq(const clientmap_entry_t *a, const clientmap_entry_t *b)
   if (strcmp_opt(a->transport_name, b->transport_name))
     return 0;
 
-  return !tor_addr_compare(&a->addr, &b->addr, CMP_EXACT) &&
+  return geoip_client_entry_matches_addr(a, &b->addr) &&
          a->action == b->action;
 }
 
 HT_PROTOTYPE(clientmap, clientmap_entry_t, node, clientmap_entry_hash,
-             clientmap_entries_eq)
+             clientmap_entries_eq);
 HT_GENERATE2(clientmap, clientmap_entry_t, node, clientmap_entry_hash,
-             clientmap_entries_eq, 0.6, tor_reallocarray_, tor_free_)
+             clientmap_entries_eq, 0.6, tor_reallocarray_, tor_free_);
 
 #define clientmap_entry_free(ent) \
   FREE_AND_NULL(clientmap_entry_t, clientmap_entry_free_, ent)
@@ -178,6 +178,47 @@ clientmap_entry_free_(clientmap_entry_t *ent)
   tor_free(ent);
 }
 
+/** Number of leading bytes of an IPv6 address that identify a client in the
+ * clientmap, that is a /64. */
+#define CLIENTMAP_IPV6_PREFIX_BYTES 8
+
+/** Set <b>key_out</b> to the address under which a client connecting from
+ * <b>addr</b> is tracked in the clientmap.
+ *
+ * An IPv4 client is tracked by its /32.
+ * An IPv6 client is tracked by its /64 (see CLIENTMAP_IPV6_PREFIX_BYTES) */
+static void
+clientmap_get_key_addr(const tor_addr_t *addr, tor_addr_t *key_out)
+{
+  uint8_t bytes[16];
+
+  if (tor_addr_family(addr) != AF_INET6) {
+    tor_addr_copy(key_out, addr);
+    return;
+  }
+
+  /* Extract the IPv6 prefix. */
+  memcpy(bytes, tor_addr_to_in6_addr8(addr), sizeof(bytes));
+  memset(bytes + CLIENTMAP_IPV6_PREFIX_BYTES, 0,
+         sizeof(bytes) - CLIENTMAP_IPV6_PREFIX_BYTES);
+  tor_addr_from_ipv6_bytes(key_out, bytes);
+}
+
+/** Return true iff <b>addr</b> has the same clientmap address key as
+ * <b>entry</b>.
+ *
+ * Compare the exact IPv4 address /32 or an IPv6 /64 prefix. This ONLY compares
+ * the address of the entry, not the transport name. */
+bool
+geoip_client_entry_matches_addr(const clientmap_entry_t *entry,
+                                const tor_addr_t *addr)
+{
+  tor_addr_t key_addr;
+  /* This makes sure that the IP address is normalized properly. */
+  clientmap_get_key_addr(addr, &key_addr);
+  return tor_addr_eq(&entry->addr, &key_addr);
+}
+
 /* Return a newly allocated clientmap entry with the given action and address
  * that are mandatory. The transport_name can be optional. This can't fail. */
 static clientmap_entry_t *
@@ -192,10 +233,12 @@ clientmap_entry_new(geoip_client_action_t action, const tor_addr_t *addr,
 
   entry = tor_malloc_zero(sizeof(clientmap_entry_t));
   entry->action = action;
-  tor_addr_copy(&entry->addr, addr);
+  clientmap_get_key_addr(addr, &entry->addr);
   if (transport_name) {
     entry->transport_name = tor_strdup(transport_name);
   }
+  /* Initialize the DoS object. */
+  dos_geoip_entry_init(entry);
 
   /* Allocated and initialized, note down its size for the OOM handler. */
   geoip_increment_client_history_cache_size(clientmap_entry_size(entry));
@@ -303,11 +346,12 @@ geoip_lookup_client(const tor_addr_t *addr, const char *transport_name,
                     geoip_client_action_t action)
 {
   clientmap_entry_t lookup;
+  memset(&lookup, 0, sizeof(lookup));
 
   tor_assert(addr);
 
   /* We always look for a client connection with no transport. */
-  tor_addr_copy(&lookup.addr, addr);
+  clientmap_get_key_addr(addr, &lookup.addr);
   lookup.action = action;
   lookup.transport_name = (char *) transport_name;
 
@@ -387,8 +431,8 @@ geoip_client_cache_total_allocation(void)
  * statuses? */
 static uint32_t ns_v3_responses[GEOIP_NS_RESPONSE_NUM];
 
-/** Note that we've rejected a client's request for a v3 network status
- * for reason <b>reason</b> at time <b>now</b>. */
+/** Note how we have handled a client's request for a v3 network status:
+ * with <b>reason</b> at time <b>now</b>. */
 void
 geoip_note_ns_response(geoip_ns_response_t response)
 {
@@ -484,9 +528,9 @@ dirreq_map_ent_hash(const dirreq_map_entry_t *entry)
 }
 
 HT_PROTOTYPE(dirreqmap, dirreq_map_entry_t, node, dirreq_map_ent_hash,
-             dirreq_map_ent_eq)
+             dirreq_map_ent_eq);
 HT_GENERATE2(dirreqmap, dirreq_map_entry_t, node, dirreq_map_ent_hash,
-             dirreq_map_ent_eq, 0.6, tor_reallocarray_, tor_free_)
+             dirreq_map_ent_eq, 0.6, tor_reallocarray_, tor_free_);
 
 /** Helper: Put <b>entry</b> into map of directory requests using
  * <b>type</b> and <b>dirreq_id</b> as key parts. If there is
@@ -774,7 +818,7 @@ geoip_get_dirreq_history(dirreq_type_t type)
  *
  * Store a newly allocated comma-separated string in <a>ipver_str</a>
  * containing entries for clients connecting over IPv4 and IPv6. The
- * format is family=num where num is the nubmer of IPs we've seen
+ * format is family=num where num is the number of IPs we've seen
  * connecting over that protocol family, and family is 'v4' or 'v6'.
  *
  * Return 0 on success and -1 if we're missing geoip data. */
@@ -994,7 +1038,8 @@ geoip_format_dirreq_stats(time_t now)
   tor_asprintf(&result, "dirreq-stats-end %s (%d s)\n"
               "dirreq-v3-ips %s\n"
               "dirreq-v3-reqs %s\n"
-              "dirreq-v3-resp ok=%u,not-enough-sigs=%u,unavailable=%u,"
+              "dirreq-v3-resp "
+                   "served=%u,ok=%u,not-enough-sigs=%u,unavailable=%u,"
                    "not-found=%u,not-modified=%u,busy=%u\n"
               "dirreq-v3-direct-dl %s\n"
               "dirreq-v3-tunneled-dl %s\n",
@@ -1002,6 +1047,7 @@ geoip_format_dirreq_stats(time_t now)
               (unsigned) (now - start_of_dirreq_stats_interval),
               v3_ips_string ? v3_ips_string : "",
               v3_reqs_string ? v3_reqs_string : "",
+              ns_v3_responses[GEOIP_SERVED],
               ns_v3_responses[GEOIP_SUCCESS],
               ns_v3_responses[GEOIP_REJECT_NOT_ENOUGH_SIGS],
               ns_v3_responses[GEOIP_REJECT_UNAVAILABLE],
@@ -1204,11 +1250,11 @@ format_bridge_stats_controller(time_t now)
 char *
 format_client_stats_heartbeat(time_t now)
 {
-  const int n_hours = 6;
+  const int n_seconds = get_options()->HeartbeatPeriod;
   char *out = NULL;
   int n_clients = 0;
   clientmap_entry_t **ent;
-  unsigned cutoff = (unsigned)( (now-n_hours*3600)/60 );
+  unsigned cutoff = (unsigned)( (now-n_seconds)/60 );
 
   if (!start_of_bridge_stats_interval)
     return NULL; /* Not initialized. */
@@ -1224,8 +1270,7 @@ format_client_stats_heartbeat(time_t now)
   }
 
   tor_asprintf(&out, "Heartbeat: "
-               "In the last %d hours, I have seen %d unique clients.",
-               n_hours,
+               "Since last heartbeat message, I have seen %d unique clients.",
                n_clients);
 
   return out;

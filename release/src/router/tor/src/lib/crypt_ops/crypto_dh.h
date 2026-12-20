@@ -1,7 +1,7 @@
 /* Copyright (c) 2001, Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -60,5 +60,7 @@ void crypto_dh_free_all_openssl(void);
 void crypto_dh_init_nss(void);
 void crypto_dh_free_all_nss(void);
 #endif
+
+#define DH_TLS_KEY_BITS 2048
 
 #endif /* !defined(TOR_CRYPTO_DH_H) */

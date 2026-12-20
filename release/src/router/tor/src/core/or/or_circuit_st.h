@@ -1,7 +1,7 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 #ifndef OR_CIRCUIT_ST_H
@@ -11,6 +11,8 @@
 
 #include "core/or/circuit_st.h"
 #include "core/or/crypt_path_st.h"
+
+#include "lib/evloop/token_bucket.h"
 
 struct onion_queue_t;
 
@@ -25,7 +27,7 @@ struct or_circuit_t {
   /** Pointer to a workqueue entry, if this circuit has given an onionskin to
    * a cpuworker and is waiting for a response. Used to decide whether it is
    * safe to free a circuit or if it is still in use by a cpuworker. */
-  struct workqueue_entry_s *workqueue_entry;
+  struct workqueue_entry_t *workqueue_entry;
 
   /** The circuit_id used in the previous (backward) hop of this circuit. */
   circid_t p_circ_id;
@@ -33,15 +35,18 @@ struct or_circuit_t {
   cell_queue_t p_chan_cells;
   /** The channel that is previous in this circuit. */
   channel_t *p_chan;
-  /**
-   * Circuit mux associated with p_chan to which this circuit is attached;
-   * NULL if we have no p_chan.
-   */
-  circuitmux_t *p_mux;
-  /** Linked list of Exit streams associated with this circuit. */
+  /** Linked list of Exit streams associated with this circuit.
+   *
+   * Note that any updates to this pointer must be followed with
+   * conflux_update_n_streams() to keep the other legs n_streams
+   * in sync. */
   edge_connection_t *n_streams;
   /** Linked list of Exit streams associated with this circuit that are
-   * still being resolved. */
+   * still being resolved.
+   *
+   * Just like with n_streams, any updates to this pointer must
+   * be followed with conflux_update_resolving_streams().
+   */
   edge_connection_t *resolving_streams;
 
   /** Cryptographic state used for encrypting and authenticating relay
@@ -55,6 +60,10 @@ struct or_circuit_t {
   /** Stores KH for the handshake. */
   char rend_circ_nonce[DIGEST_LEN];/* KH in tor-spec.txt */
 
+  /** Number of cells which we have discarded because of having no next hop,
+   * despite not recognizing the cell. */
+  uint32_t n_cells_discarded_at_end;
+
   /** How many more relay_early cells can we send on this circuit, according
    * to the specification? */
   unsigned int remaining_relay_early_cells : 4;
@@ -62,9 +71,30 @@ struct or_circuit_t {
   /* We have already received an INTRODUCE1 cell on this circuit. */
   unsigned int already_received_introduce1 : 1;
 
+  /** An HSDir fetch or upload has used this circuit's lifetime allowance.
+   * Set after checking the incoming channel and identifying the HTTP request;
+   * closing its stream must not clear this flag. */
+  unsigned int already_received_hsdir_request : 1;
+
+  /** A BEGIN_DIR has used this circuit's lifetime allowance. Only set when
+   * the previous hop authenticated; closing its stream must not clear this
+   * flag. */
+  unsigned int already_received_begindir : 1;
+
   /** If set, this circuit carries HS traffic. Consider it in any HS
    *  statistics. */
   unsigned int circuit_carries_hs_traffic_stats : 1;
+
+  /** True iff this circuit was made with a CREATE_FAST cell, or a CREATE[2]
+   * cell with a TAP handshake. If this is the case and this is a rend circuit,
+   * this is a v2 circuit, otherwise if this is a rend circuit it's a v3
+   * circuit. */
+  bool used_legacy_circuit_handshake;
+
+  /** True if we received a version 0 sendme on this circuit, and it came
+   * on a legacy (CREATE_FAST) circuit so we allowed it. We track this
+   * state so we can avoid counting those directory requests for geoip. */
+  bool used_obsolete_sendme;
 
   /** Number of cells that were removed from circuit queue; reset every
    * time when writing buffer stats to disk. */
@@ -74,7 +104,32 @@ struct or_circuit_t {
    * exit-ward queues of this circuit; reset every time when writing
    * buffer stats to disk. */
   uint64_t total_cell_waiting_time;
+
+  /** If set, the DoS defenses are enabled on this circuit meaning that the
+   * introduce2_bucket is initialized and used. */
+  unsigned int introduce2_dos_defense_enabled : 1;
+  /** If set, the DoS defenses were explicitly enabled through the
+   * ESTABLISH_INTRO cell extension. If unset, the consensus is used to learn
+   * if the defenses can be enabled or not. */
+  unsigned int introduce2_dos_defense_explicit : 1;
+
+  /** INTRODUCE2 cell bucket controlling how much can go on this circuit. Only
+   * used if this is a service introduction circuit at the intro point
+   * (purpose = CIRCUIT_PURPOSE_INTRO_POINT). */
+  token_bucket_ctr_t introduce2_bucket;
+
+  /** RELAY_BEGIN and RELAY_RESOLVE cell bucket controlling how much can go on
+   * this circuit. Only used if this is the end of a circuit on an exit node.*/
+  token_bucket_ctr_t stream_limiter;
+
+  /** RELAY_BEGIN_DIR cell bucket controlling how much can go on this
+   * circuit. Only used if this is the end of a circuit on a directory
+   * cache. */
+  token_bucket_ctr_t begindir_limiter;
+
+  /** Format to use when exchanging relay cells with the client
+   * who built this circuit. */
+  relay_cell_fmt_t relay_cell_format;
 };
 
-#endif
-
+#endif /* !defined(OR_CIRCUIT_ST_H) */

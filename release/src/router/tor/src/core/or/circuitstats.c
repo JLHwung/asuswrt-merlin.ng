@@ -1,7 +1,7 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -27,15 +27,15 @@
 
 #include "core/or/or.h"
 #include "core/or/circuitbuild.h"
+#include "core/or/channel.h"
+#include "core/or/cpath_build_state_st.h"
 #include "core/or/circuitstats.h"
 #include "app/config/config.h"
-#include "app/config/confparse.h"
-#include "feature/control/control.h"
+#include "lib/confmgt/confmgt.h"
+#include "feature/control/control_events.h"
 #include "lib/crypt_ops/crypto_rand.h"
 #include "core/mainloop/mainloop.h"
 #include "feature/nodelist/networkstatus.h"
-#include "feature/rend/rendclient.h"
-#include "feature/rend/rendservice.h"
 #include "feature/relay/router.h"
 #include "app/config/statefile.h"
 #include "core/or/circuitlist.h"
@@ -44,6 +44,8 @@
 #include "lib/time/tvdiff.h"
 #include "lib/encoding/confline.h"
 #include "feature/dirauth/authmode.h"
+#include "feature/hs/hs_service.h"
+#include "feature/relay/relay_periodic.h"
 
 #include "core/or/crypt_path_st.h"
 #include "core/or/origin_circuit_st.h"
@@ -52,10 +54,9 @@
 #undef log
 #include <math.h>
 
-static void cbt_control_event_buildtimeout_set(
-                                  const circuit_build_times_t *cbt,
-                                  buildtimeout_set_event_t type);
 static void circuit_build_times_scale_circ_counts(circuit_build_times_t *cbt);
+static int circuit_build_times_recover_unusable(circuit_build_times_t *cbt,
+                                               or_state_t *state);
 
 #define CBT_BIN_TO_MS(bin) ((bin)*CBT_BIN_WIDTH + (CBT_BIN_WIDTH/2))
 
@@ -66,6 +67,140 @@ static void circuit_build_times_scale_circ_counts(circuit_build_times_t *cbt);
 // can change frequently, so we'd be building a lot more circuits
 // most likely.
 static circuit_build_times_t circ_times;
+
+/** These aggregate counters intentionally survive estimator resets. */
+STATIC cbt_diagnostics_t cbt_diagnostics;
+
+/** Saturation avoids wraparound during prolonged outages. */
+static void
+cbt_diagnostic_increment(uint64_t *counter)
+{
+  if (*counter < UINT64_MAX)
+    ++*counter;
+}
+
+/** Count exclusion once per attempt, regardless of callback ordering. */
+static void
+cbt_note_excluded(origin_circuit_t *circ)
+{
+  if (circ->cbt_observation_invalidated && !circ->cbt_exclusion_reported &&
+      !circ->cbt_prefix_measurement_done &&
+      circuit_timeout_want_to_count_circ(circ)) {
+    circ->cbt_exclusion_reported = 1;
+    cbt_diagnostic_increment(&cbt_diagnostics.excluded);
+  }
+}
+
+/** Account a soft timeout, deferring qualification if hop one is pending. */
+void
+circuit_build_times_count_circ_timeout(origin_circuit_t *circ)
+{
+  int first_hop_succeeded = circ->cpath &&
+    circ->cpath->state == CPATH_STATE_OPEN;
+  if (!circuit_build_times_circ_can_record(circ)) {
+    cbt_note_excluded(circ);
+    return;
+  }
+  if (!circuit_build_times_disabled(get_options()) && !first_hop_succeeded) {
+    circ->cbt_soft_timeout_before_firsthop = 1;
+    circ->cbt_timeout_pending_qualification = 1;
+  }
+  circuit_build_times_count_timeout(get_circuit_build_times_mutable(),
+                                    first_hop_succeeded);
+}
+
+/** Count failed first-hop connections separately from CREATE/build expiry.
+ * Called once when a circuit is marked for close, before channel cleanup.
+ * Administrative cancellations and path-selection failures are not failures
+ * of an attempted connection.
+ */
+void
+circuit_build_times_note_connection_failure(origin_circuit_t *circ, int reason)
+{
+  if (circ->cbt_expiry_reported || circ->has_opened || !circ->build_state ||
+      circ->build_state->desired_path_len < DEFAULT_ROUTE_LEN ||
+      !circ->cpath || circ->cpath->state != CPATH_STATE_CLOSED)
+    return;
+  if (reason != END_CIRC_REASON_CONNECTFAILED &&
+      reason != END_CIRC_REASON_CHANNEL_CLOSED &&
+      reason != END_CIRC_REASON_TIMEOUT)
+    return;
+  circ->cbt_expiry_reported = 1;
+  cbt_diagnostic_increment(&cbt_diagnostics.connection_failed);
+}
+
+/** Record measurement or circuit expiry independently of statistical/liveness
+ * gates. Hop counts describe the stage at expiry, not the eventual outcome of
+ * a retained recovery probe, which may still complete after measurement ends.
+ * The two marginal distributions must not be interpreted as a joint record.
+ */
+void
+circuit_build_times_note_expiry(origin_circuit_t *circ)
+{
+  int hops;
+  if (circ->cbt_expiry_reported || circ->base_.state == CIRCUIT_STATE_OPEN ||
+      !circ->build_state ||
+      circ->build_state->desired_path_len < DEFAULT_ROUTE_LEN)
+    return;
+  circ->cbt_expiry_reported = 1;
+  hops = circuit_get_cpath_opened_len(circ);
+  if (circ->has_opened || circ->cbt_prefix_measurement_done ||
+      hops >= DEFAULT_ROUTE_LEN)
+    cbt_diagnostic_increment(&cbt_diagnostics.post_prefix);
+  else
+    cbt_diagnostic_increment(&cbt_diagnostics.prefix_hops[hops]);
+  if (circ->base_.n_chan &&
+      circ->base_.n_chan->state == CHANNEL_STATE_OPEN)
+    cbt_diagnostic_increment(&cbt_diagnostics.open_channel);
+  else
+    cbt_diagnostic_increment(&cbt_diagnostics.other_channel);
+  cbt_note_excluded(circ);
+}
+
+/** Count channel recovery decisions, including one-hop directory attempts.
+ * A retirement counts a channel; preservation counts an expiring attempt
+ * whose channel completed another first-hop handshake in the meantime.
+ * Called only for terminal expiry, independently of CBT eligibility. */
+void
+circuit_build_times_note_channel_timeout(bool retired)
+{
+  cbt_diagnostic_increment(retired ? &cbt_diagnostics.channels_retired :
+                                    &cbt_diagnostics.firsthop_preserved);
+}
+
+/** Emit only during failure, at most once per five minutes. No peer, path,
+ * circuit, service, or individual timing data enters this fixed vocabulary.
+ */
+void
+circuit_build_times_report_diagnostics(time_t now)
+{
+  cbt_diagnostics_t *d = &cbt_diagnostics;
+  if (!(d->prefix_hops[0] || d->prefix_hops[1] || d->prefix_hops[2] ||
+        d->post_prefix || d->connection_failed || d->channels_retired ||
+        d->firsthop_preserved)) {
+    return;
+  }
+  if (d->have_reported && difftime(now, d->last_report) < 300)
+    return;
+  log_notice(LD_CIRC, "Circuit build expiry summary: "
+      "prefix_hops_0=%"PRIu64" prefix_hops_1=%"PRIu64" "
+      "prefix_hops_2=%"PRIu64" post_prefix=%"PRIu64" "
+      "open_channel=%"PRIu64" other_channel=%"PRIu64" "
+      "late_firsthop=%"PRIu64" completed=%"PRIu64" "
+      "abandoned=%"PRIu64" excluded=%"PRIu64" adaptive=%d "
+      "connection_failed=%"PRIu64" channels_retired=%"PRIu64" "
+      "firsthop_preserved=%"PRIu64" "
+      "(build stages are at measurement or circuit expiry; "
+      "recovery probes may finish later)",
+      d->prefix_hops[0], d->prefix_hops[1], d->prefix_hops[2], d->post_prefix,
+      d->open_channel, d->other_channel, d->late_firsthop, d->completed,
+      d->abandoned, d->excluded,
+      !circuit_build_times_disabled(get_options()), d->connection_failed,
+      d->channels_retired, d->firsthop_preserved);
+  memset(d, 0, sizeof(*d));
+  d->last_report = now;
+  d->have_reported = true;
+}
 
 #ifdef TOR_UNIT_TESTS
 /** If set, we're running the unit tests: we should avoid clobbering
@@ -148,8 +283,8 @@ circuit_build_times_disabled_(const or_options_t *options,
      *
      * If we fix both of these issues someday, we should test
      * these modes with LearnCircuitBuildTimeout on again. */
-    int single_onion_disabled = rend_service_allow_non_anonymous_connection(
-                                                                      options);
+    int single_onion_disabled = hs_service_allow_non_anonymous_connection(
+                                                               options);
 
     if (consensus_disabled || config_disabled || dirauth_disabled ||
         state_disabled || single_onion_disabled) {
@@ -205,10 +340,10 @@ circuit_build_times_max_timeouts(void)
  * Retrieve and bounds-check the cbtnummodes consensus parameter.
  *
  * Effect: This value governs how many modes to use in the weighted
- * average calculation of Pareto parameter Xm. A value of 3 introduces
- * some bias (2-5% of CDF) under ideal conditions, but allows for better
- * performance in the event that a client chooses guard nodes of radically
- * different performance characteristics.
+ * average calculation of Pareto parameter Xm. Analysis of pairs of
+ * geographically near, far, and mixed guaeds has shown that a value of
+ * 10 introduces some allows for the actual timeout rate to be within
+ * 2-7% of the cutoff quantile, for quantiles between 60-80%.
  */
 static int32_t
 circuit_build_times_default_num_xm_modes(void)
@@ -401,7 +536,7 @@ circuit_build_times_initial_timeout(void)
  * and learn a new timeout.
  */
 static int32_t
-circuit_build_times_recent_circuit_count(networkstatus_t *ns)
+circuit_build_times_recent_circuit_count(const networkstatus_t *ns)
 {
   int32_t num;
   num = networkstatus_get_param(ns, "cbtrecentcount",
@@ -427,7 +562,7 @@ circuit_build_times_recent_circuit_count(networkstatus_t *ns)
  */
 void
 circuit_build_times_new_consensus_params(circuit_build_times_t *cbt,
-                                         networkstatus_t *ns)
+                                         const networkstatus_t *ns)
 {
   int32_t num;
 
@@ -544,7 +679,7 @@ circuit_build_times_get_initial_timeout(void)
  * Leave estimated parameters, timeout and network liveness intact
  * for future use.
  */
-STATIC void
+void
 circuit_build_times_reset(circuit_build_times_t *cbt)
 {
   memset(cbt->circuit_build_times, 0, sizeof(cbt->circuit_build_times));
@@ -639,9 +774,9 @@ circuit_build_times_rewind_history(circuit_build_times_t *cbt, int n)
 void
 circuit_build_times_mark_circ_as_measurement_only(origin_circuit_t *circ)
 {
-  control_event_circuit_status(circ,
-                               CIRC_EVENT_FAILED,
-                               END_CIRC_REASON_TIMEOUT);
+  circuit_event_status(circ,
+                       CIRC_EVENT_FAILED,
+                       END_CIRC_REASON_TIMEOUT);
   circuit_change_purpose(TO_CIRCUIT(circ),
                          CIRCUIT_PURPOSE_C_MEASURE_TIMEOUT);
   /* Record this event to check for too many timeouts
@@ -650,14 +785,18 @@ circuit_build_times_mark_circ_as_measurement_only(origin_circuit_t *circ)
    * have a timeout. We also want to avoid double-counting
    * already "relaxed" circuits, which are counted in
    * circuit_expire_building(). */
-  if (!circ->relaxed_timeout) {
-    int first_hop_succeeded = circ->cpath &&
-          circ->cpath->state == CPATH_STATE_OPEN;
+  if (!circ->relaxed_timeout)
+    circuit_build_times_count_circ_timeout(circ);
+}
 
-    circuit_build_times_count_timeout(
-                                 get_circuit_build_times_mutable(),
-                                 first_hop_succeeded);
-  }
+/** Statistical eligibility, separate from purpose and expiry policy. */
+int
+circuit_build_times_circ_can_record(const origin_circuit_t *circ)
+{
+  return !circ->cbt_observation_invalidated &&
+    !circ->cbt_measurement_closed &&
+    !circ->cbt_prefix_measurement_done &&
+    circuit_timeout_want_to_count_circ(circ);
 }
 
 /**
@@ -690,16 +829,26 @@ circuit_build_times_handle_completed_hop(origin_circuit_t *circ)
     return;
   }
 
+  if (circ->cbt_soft_timeout_before_firsthop && circ->cpath &&
+      circ->cpath->state == CPATH_STATE_OPEN) {
+    circ->cbt_soft_timeout_before_firsthop = 0;
+    if (!circ->cbt_observation_invalidated)
+      cbt_diagnostic_increment(&cbt_diagnostics.late_firsthop);
+  }
+  cbt_note_excluded(circ);
+
   /* Is this a circuit for which the timeout applies in a straight-forward
    * way? If so, handle it below. If not, just return (and let
    * circuit_expire_building() eventually take care of it).
    */
-  if (!circuit_timeout_want_to_count_circ(circ)) {
+  if (circ->cbt_prefix_measurement_done || circ->cbt_measurement_closed ||
+      !circuit_timeout_want_to_count_circ(circ)) {
     return;
   }
 
   tor_gettimeofday(&end);
   timediff = tv_mdiff(&circ->base_.timestamp_began, &end);
+  circuit_build_times_qualify_timeout(circ, &end);
 
   /* Check if we would have timed out already. If so, change the
    * purpose here. But don't do any timeout handling here if there
@@ -712,11 +861,15 @@ circuit_build_times_handle_completed_hop(origin_circuit_t *circ)
      * Switch their purpose and wait. */
     if (circ->base_.purpose != CIRCUIT_PURPOSE_C_MEASURE_TIMEOUT) {
       log_info(LD_CIRC,
-               "Deciding to timeout circuit %"PRIu32"\n",
+               "Deciding to timeout circuit %"PRIu32,
                (circ->global_identifier));
       circuit_build_times_mark_circ_as_measurement_only(circ);
     }
   }
+
+  /* Recovery excludes old observations, but not circuit execution. */
+  if (circ->cbt_observation_invalidated)
+    return;
 
   /* If the circuit is built to exactly the DEFAULT_ROUTE_LEN,
    * add it to our buildtimes. */
@@ -735,8 +888,9 @@ circuit_build_times_handle_completed_hop(origin_circuit_t *circ)
       /* Only count circuit times if the network is live */
       if (circuit_build_times_network_check_live(
                             get_circuit_build_times())) {
-        circuit_build_times_add_time(get_circuit_build_times_mutable(),
-                                     (build_time_t)timediff);
+        if (circuit_build_times_add_time(get_circuit_build_times_mutable(),
+                                        (build_time_t)timediff) == 0)
+          cbt_diagnostic_increment(&cbt_diagnostics.completed);
         circuit_build_times_set_timeout(get_circuit_build_times_mutable());
       }
 
@@ -745,6 +899,7 @@ circuit_build_times_handle_completed_hop(origin_circuit_t *circ)
                                       get_circuit_build_times_mutable());
       }
     }
+    circ->cbt_prefix_measurement_done = 1;
   }
 }
 
@@ -853,58 +1008,49 @@ circuit_build_times_create_histogram(const circuit_build_times_t *cbt,
  * Return the Pareto start-of-curve parameter Xm.
  *
  * Because we are not a true Pareto curve, we compute this as the
- * weighted average of the N most frequent build time bins. N is either
- * 1 if we don't have enough circuit build time data collected, or
- * determined by the consensus parameter cbtnummodes (default 3).
+ * weighted average of the 10 most frequent build time bins. This
+ * heuristic allowed for the actual timeout rate to be closest
+ * to the chosen quantile cutoff, for quantiles 60-80%, out of
+ * many variant approaches (see #40157 for analysis).
  */
-static build_time_t
+STATIC build_time_t
 circuit_build_times_get_xm(circuit_build_times_t *cbt)
 {
-  build_time_t i, nbins;
+  build_time_t nbins = 0;
   build_time_t *nth_max_bin;
-  int32_t bin_counts=0;
-  build_time_t ret = 0;
-  uint32_t *histogram = circuit_build_times_create_histogram(cbt, &nbins);
-  int n=0;
+  build_time_t xm_total = 0;
+  build_time_t Xm = 0;
+  int32_t xm_counts=0;
   int num_modes = circuit_build_times_default_num_xm_modes();
+  uint32_t *histogram = circuit_build_times_create_histogram(cbt, &nbins);
 
   tor_assert(nbins > 0);
   tor_assert(num_modes > 0);
 
-  // Only use one mode if < 1000 buildtimes. Not enough data
-  // for multiple.
-  if (cbt->total_build_times < CBT_NCIRCUITS_TO_OBSERVE)
-    num_modes = 1;
-
   nth_max_bin = tor_calloc(num_modes, sizeof(build_time_t));
 
-  /* Determine the N most common build times */
-  for (i = 0; i < nbins; i++) {
-    if (histogram[i] >= histogram[nth_max_bin[0]]) {
-      nth_max_bin[0] = i;
-    }
-
-    for (n = 1; n < num_modes; n++) {
-      if (histogram[i] >= histogram[nth_max_bin[n]] &&
-           (!histogram[nth_max_bin[n-1]]
-               || histogram[i] < histogram[nth_max_bin[n-1]])) {
+  /* Determine the N most common build times, by selecting the
+   * nth largest mode, counting it, and removing it from the histogram. */
+  for (int n = 0; n < num_modes; n++) {
+    /* Get nth mode */
+    for (build_time_t i = 0; i < nbins; i++) {
+      if (histogram[i] > histogram[nth_max_bin[n]]) {
         nth_max_bin[n] = i;
       }
     }
+
+    /* Update average */
+    xm_counts += histogram[nth_max_bin[n]];
+    xm_total += CBT_BIN_TO_MS(nth_max_bin[n])*histogram[nth_max_bin[n]];
+
+    /* Prevent from re-counting this value */
+    histogram[nth_max_bin[n]] = 0;
   }
 
-  for (n = 0; n < num_modes; n++) {
-    bin_counts += histogram[nth_max_bin[n]];
-    ret += CBT_BIN_TO_MS(nth_max_bin[n])*histogram[nth_max_bin[n]];
-    log_info(LD_CIRC, "Xm mode #%d: %u %u", n, CBT_BIN_TO_MS(nth_max_bin[n]),
-             histogram[nth_max_bin[n]]);
-  }
-
-  /* bin_counts can become zero if all of our last CBT_NCIRCUITS_TO_OBSERVE
+  /* xm_counts can become zero if all of our last CBT_NCIRCUITS_TO_OBSERVE
    * circuits were abandoned before they completed. This shouldn't happen,
    * though. We should have reset/re-learned a lower timeout first. */
-  if (bin_counts == 0) {
-    ret = 0;
+  if (xm_counts == 0) {
     log_warn(LD_CIRC,
                "No valid circuit build time data out of %d times, %u modes, "
                "have_timeout=%d, %lfms", cbt->total_build_times, num_modes,
@@ -912,15 +1058,13 @@ circuit_build_times_get_xm(circuit_build_times_t *cbt)
     goto done;
   }
 
-  tor_assert(bin_counts > 0);
-
-  ret /= bin_counts;
+  Xm = xm_total / xm_counts;
 
  done:
   tor_free(histogram);
   tor_free(nth_max_bin);
 
-  return ret;
+  return Xm;
 }
 
 /**
@@ -971,7 +1115,7 @@ circuit_build_times_update_state(const circuit_build_times_t *cbt,
 /**
  * Shuffle the build times array.
  *
- * Adapted from http://en.wikipedia.org/wiki/Fisher-Yates_shuffle
+ * Adapted from https://en.wikipedia.org/wiki/Fisher-Yates_shuffle
  */
 static void
 circuit_build_times_shuffle_and_store_array(circuit_build_times_t *cbt,
@@ -1010,43 +1154,6 @@ circuit_build_times_shuffle_and_store_array(circuit_build_times_t *cbt,
 }
 
 /**
- * Filter old synthetic timeouts that were created before the
- * new right-censored Pareto calculation was deployed.
- *
- * Once all clients before 0.2.1.13-alpha are gone, this code
- * will be unused.
- */
-static int
-circuit_build_times_filter_timeouts(circuit_build_times_t *cbt)
-{
-  int num_filtered=0, i=0;
-  double timeout_rate = 0;
-  build_time_t max_timeout = 0;
-
-  timeout_rate = circuit_build_times_timeout_rate(cbt);
-  max_timeout = (build_time_t)cbt->close_ms;
-
-  for (i = 0; i < CBT_NCIRCUITS_TO_OBSERVE; i++) {
-    if (cbt->circuit_build_times[i] > max_timeout) {
-      build_time_t replaced = cbt->circuit_build_times[i];
-      num_filtered++;
-      cbt->circuit_build_times[i] = CBT_BUILD_ABANDONED;
-
-      log_debug(LD_CIRC, "Replaced timeout %d with %d", replaced,
-               cbt->circuit_build_times[i]);
-    }
-  }
-
-  log_info(LD_CIRC,
-           "We had %d timeouts out of %d build times, "
-           "and filtered %d above the max of %u",
-          (int)(cbt->total_build_times*timeout_rate),
-          cbt->total_build_times, num_filtered, max_timeout);
-
-  return num_filtered;
-}
-
-/**
  * Load histogram from <b>state</b>, shuffling the resulting array
  * after we do so. Use this result to estimate parameters and
  * calculate the timeout.
@@ -1067,6 +1174,18 @@ circuit_build_times_parse_state(circuit_build_times_t *cbt,
 
   if (circuit_build_times_disabled(get_options())) {
     return 0;
+  }
+
+  /* We had a case where someone removed their TotalBuildTimes from the state
+   * files while having CircuitBuildAbandonedCount above 0 leading to a
+   * segfault (#40437). Simply bug on it and return an error so at least the
+   * user will learn that they broke the state file. */
+  if (BUG(state->TotalBuildTimes <= 0 &&
+          state->CircuitBuildAbandonedCount > 0)) {
+    log_warn(LD_GENERAL, "CircuitBuildAbandonedCount count is above 0 but "
+                         "no TotalBuildTimes have been found. Unable to "
+                         "parse broken state file");
+    return -1;
   }
 
   /* build_time_t 0 means uninitialized */
@@ -1169,11 +1288,8 @@ circuit_build_times_parse_state(circuit_build_times_t *cbt,
     goto done;
   }
 
-  circuit_build_times_set_timeout(cbt);
-
-  if (!state->CircuitBuildAbandonedCount && cbt->total_build_times) {
-    circuit_build_times_filter_timeouts(cbt);
-  }
+  if (!circuit_build_times_recover_unusable(cbt, state))
+    circuit_build_times_set_timeout(cbt);
 
  done:
   tor_free(loaded_times);
@@ -1182,7 +1298,7 @@ circuit_build_times_parse_state(circuit_build_times_t *cbt,
 
 /**
  * Estimates the Xm and Alpha parameters using
- * http://en.wikipedia.org/wiki/Pareto_distribution#Parameter_estimation
+ * https://en.wikipedia.org/wiki/Pareto_distribution#Parameter_estimation
  *
  * The notable difference is that we use mode instead of min to estimate Xm.
  * This is because our distribution is frechet-like. We claim this is
@@ -1195,9 +1311,8 @@ circuit_build_times_update_alpha(circuit_build_times_t *cbt)
   build_time_t *x=cbt->circuit_build_times;
   double a = 0;
   int n=0,i=0,abandoned_count=0;
-  build_time_t max_time=0;
 
-  /* http://en.wikipedia.org/wiki/Pareto_distribution#Parameter_estimation */
+  /* https://en.wikipedia.org/wiki/Pareto_distribution#Parameter_estimation */
   /* We sort of cheat here and make our samples slightly more pareto-like
    * and less frechet-like. */
   cbt->Xm = circuit_build_times_get_xm(cbt);
@@ -1215,14 +1330,13 @@ circuit_build_times_update_alpha(circuit_build_times_t *cbt)
 
     if (x[i] < cbt->Xm) {
       a += tor_mathlog(cbt->Xm);
+      n++;
     } else if (x[i] == CBT_BUILD_ABANDONED) {
       abandoned_count++;
     } else {
       a += tor_mathlog(x[i]);
-      if (x[i] > max_time)
-        max_time = x[i];
+      n++;
     }
-    n++;
   }
 
   /*
@@ -1231,30 +1345,23 @@ circuit_build_times_update_alpha(circuit_build_times_t *cbt)
    * performs this same check, and resets state if it hits it. If we
    * hit it at runtime, something serious has gone wrong.
    */
-  if (n!=cbt->total_build_times) {
+  if (n!=cbt->total_build_times-abandoned_count) {
     log_err(LD_CIRC, "Discrepancy in build times count: %d vs %d", n,
             cbt->total_build_times);
   }
-  tor_assert(n==cbt->total_build_times);
+  tor_assert_nonfatal(n==cbt->total_build_times-abandoned_count);
 
-  if (max_time <= 0) {
-    /* This can happen if Xm is actually the *maximum* value in the set.
-     * It can also happen if we've abandoned every single circuit somehow.
-     * In either case, tell the caller not to compute a new build timeout. */
-    log_warn(LD_BUG,
-             "Could not determine largest build time (%d). "
-             "Xm is %dms and we've abandoned %d out of %d circuits.", max_time,
-             cbt->Xm, abandoned_count, n);
-    return 0;
-  }
-
-  a += abandoned_count*tor_mathlog(max_time);
-
+  /* This is the "Maximum Likelihood Estimator" for parameter alpha of a Pareto
+   * Distribution. See:
+   * https://en.wikipedia.org/wiki/Pareto_distribution#Estimation_of_parameters
+   *
+   * The division in the estimator is done with subtraction outside the ln(),
+   * with the sum occurring in the for loop above.
+   *
+   * This done is to avoid the precision issues of logs of small values.
+   */
   a -= n*tor_mathlog(cbt->Xm);
-  // Estimator comes from Eq #4 in:
-  // "Bayesian estimation based on trimmed samples from Pareto populations"
-  // by Arturo J. Fernández. We are right-censored only.
-  a = (n-abandoned_count)/a;
+  a = n/a;
 
   cbt->alpha = a;
 
@@ -1269,9 +1376,9 @@ circuit_build_times_update_alpha(circuit_build_times_t *cbt)
  * We use it to calculate the timeout and also to generate synthetic
  * values of time for circuits that timeout before completion.
  *
- * See http://en.wikipedia.org/wiki/Quantile_function,
- * http://en.wikipedia.org/wiki/Inverse_transform_sampling and
- * http://en.wikipedia.org/wiki/Pareto_distribution#Generating_a_
+ * See https://en.wikipedia.org/wiki/Quantile_function,
+ * https://en.wikipedia.org/wiki/Inverse_transform_sampling and
+ * https://en.wikipedia.org/wiki/Pareto_distribution#Generating_a_
  *     random_sample_from_Pareto_distribution
  * That's right. I'll cite wikipedia all day long.
  *
@@ -1420,6 +1527,7 @@ void
 circuit_build_times_network_is_live(circuit_build_times_t *cbt)
 {
   time_t now = approx_time();
+  // XXXX this should use pubsub
   if (cbt->liveness.nonlive_timeouts > 0) {
     time_t time_since_live = now - cbt->liveness.network_last_live;
     log_notice(LD_CIRC,
@@ -1490,6 +1598,44 @@ circuit_build_times_network_circ_success(circuit_build_times_t *cbt)
   }
 }
 
+/** Record a qualified timeout without incrementing the total timeout count. */
+static void
+circuit_build_times_record_qualified_timeout(circuit_build_times_t *cbt)
+{
+  if (cbt->liveness.timeouts_after_firsthop &&
+      cbt->liveness.num_recent_circs > 0) {
+    cbt->liveness.timeouts_after_firsthop[cbt->liveness.after_firsthop_idx]
+      = 1;
+    cbt->liveness.after_firsthop_idx++;
+    cbt->liveness.after_firsthop_idx %= cbt->liveness.num_recent_circs;
+  }
+}
+
+/** Qualify an earlier soft timeout once hop one opens and the current soft
+ * deadline is exceeded. A reset may have raised that deadline since the
+ * original timeout: keep the event pending until it is actually overdue,
+ * or until the prefix observation ends. Never count the total timeout twice.
+ * Called on hop completion and before the expiry pass snapshots its cutoffs.
+ */
+void
+circuit_build_times_qualify_timeout(origin_circuit_t *circ,
+                                  const struct timeval *now)
+{
+  if (!circ->cbt_timeout_pending_qualification ||
+      circuit_build_times_disabled(get_options()) ||
+      !circuit_build_times_circ_can_record(circ) ||
+      !circ->cpath || circ->cpath->state != CPATH_STATE_OPEN ||
+      tv_mdiff(&circ->base_.timestamp_began, now) <=
+        get_circuit_build_timeout_ms())
+    return;
+
+  /* Consume before checking for a reset, so callbacks cannot replay it. */
+  circ->cbt_timeout_pending_qualification = 0;
+  circuit_build_times_t *cbt = get_circuit_build_times_mutable();
+  circuit_build_times_record_qualified_timeout(cbt);
+  circuit_build_times_network_check_changed(cbt);
+}
+
 /**
  * A circuit just timed out. If it failed after the first hop, record it
  * in our history for later deciding if the network speed has changed.
@@ -1510,16 +1656,8 @@ circuit_build_times_network_timeout(circuit_build_times_t *cbt,
     circuit_build_times_scale_circ_counts(cbt);
   }
 
-  /* Check for NULLness because we might not be using adaptive timeouts */
-  if (cbt->liveness.timeouts_after_firsthop &&
-      cbt->liveness.num_recent_circs > 0) {
-    if (did_onehop) {
-      cbt->liveness.timeouts_after_firsthop[cbt->liveness.after_firsthop_idx]
-        = 1;
-      cbt->liveness.after_firsthop_idx++;
-      cbt->liveness.after_firsthop_idx %= cbt->liveness.num_recent_circs;
-    }
-  }
+  if (did_onehop)
+    circuit_build_times_record_qualified_timeout(cbt);
 }
 
 /**
@@ -1662,9 +1800,8 @@ circuit_build_times_network_check_changed(circuit_build_times_t *cbt)
 
   log_notice(LD_CIRC,
             "Your network connection speed appears to have changed. Resetting "
-            "timeout to %lds after %d timeouts and %d buildtimes.",
-            tor_lround(cbt->timeout_ms/1000), timeout_count,
-            total_build_times);
+            "timeout to %ldms after %d timeouts and %d buildtimes.",
+            tor_lround(cbt->timeout_ms), timeout_count, total_build_times);
 
   return 1;
 }
@@ -1733,6 +1870,7 @@ circuit_build_times_count_close(circuit_build_times_t *cbt,
   }
 
   circuit_build_times_add_time(cbt, CBT_BUILD_ABANDONED);
+  cbt_diagnostic_increment(&cbt_diagnostics.abandoned);
   return 1;
 }
 
@@ -1811,13 +1949,88 @@ circuit_build_times_set_timeout_worker(circuit_build_times_t *cbt)
 }
 
 /**
+ * Recover a coherent, nonempty history containing no completions, or a full
+ * history containing fewer than cbtmincircs completed observations.
+ *
+ * This is a stopgap in case we have not fully solved Bug 41420. This
+ * check will prevent a permanent hang condition by allowing us to reset
+ * and recover when too many abandoned circuits accumulate.
+ */
+static int
+circuit_build_times_recover_unusable(circuit_build_times_t *cbt,
+                                    or_state_t *state)
+{
+  int abandoned = 0, usable = 0;
+  double initial, old_soft, old_close;
+  static ratelim_t recovery_limit = RATELIM_INIT(300);
+
+  if (!cbt->total_build_times || circuit_build_times_disabled(get_options()))
+    return 0;
+  for (int i = 0; i < CBT_NCIRCUITS_TO_OBSERVE; ++i) {
+    build_time_t t = cbt->circuit_build_times[i];
+    usable += t && t != CBT_BUILD_ABANDONED;
+    abandoned += t == CBT_BUILD_ABANDONED;
+  }
+  if (usable + abandoned != cbt->total_build_times)
+    return 0;
+  /* Give partial histories time to accumulate completions. A full history
+   * dominated by abandoned observations needs conservative learning again. */
+  if (usable && (cbt->total_build_times < CBT_NCIRCUITS_TO_OBSERVE ||
+                 usable >= circuit_build_times_min_circs_to_observe()))
+    return 0;
+
+  old_soft = cbt->timeout_ms;
+  old_close = cbt->close_ms;
+  initial = MAX(circuit_build_times_get_initial_timeout(),
+                circuit_build_times_initial_timeout());
+  circuit_build_times_reset(cbt);
+  cbt->Xm = 0;
+  cbt->alpha = 0;
+  if (cbt->liveness.timeouts_after_firsthop) {
+    memset(cbt->liveness.timeouts_after_firsthop, 0,
+           cbt->liveness.num_recent_circs);
+  }
+  cbt->liveness.after_firsthop_idx = 0;
+  cbt->timeout_ms = MAX(initial,
+      tor_isfinite(old_soft) && old_soft >= 0 ? old_soft : initial);
+  cbt->close_ms = MAX(cbt->timeout_ms,
+      tor_isfinite(old_close) && old_close >= 0 ? old_close : initial);
+  cbt->timeout_ms = MIN(cbt->timeout_ms, CBT_MAX_TIMEOUT_INITIAL_VALUE);
+  cbt->close_ms = MIN(cbt->close_ms, CBT_MAX_TIMEOUT_INITIAL_VALUE);
+
+  if (cbt == get_circuit_build_times()) {
+    SMARTLIST_FOREACH(circuit_get_global_origin_circuit_list(),
+                      origin_circuit_t *, circ,
+                      circ->cbt_observation_invalidated = 1);
+    if (!state && or_state_loaded())
+      state = get_or_state();
+  }
+  if (state) {
+    /* AvoidDiskWrites delays the repair, rather than losing it indefinitely.
+     * The normal state writer changes only the CBT fields for this repair. */
+    or_state_mark_dirty(state,
+                        get_options()->AvoidDiskWrites ? time(NULL)+3600 : 0);
+  }
+  cbt_control_event_buildtimeout_set(cbt, BUILDTIMEOUT_SET_EVENT_RESET);
+  log_fn_ratelim(&recovery_limit, LOG_NOTICE, LD_CIRC,
+      "CBT history has %s completed observations; restarting conservative "
+      "learning. samples=%d abandoned=%d usable=%d "
+      "soft_ms=%.0f->%.0f "
+      "close_ms=%.0f->%.0f",
+      usable ? "insufficient" : "no", usable + abandoned, abandoned, usable,
+      old_soft, cbt->timeout_ms,
+      old_close, cbt->close_ms);
+  return 1;
+}
+
+/**
  * Exposed function to compute a new timeout. Dispatches events and
  * also filters out extremely high timeout values.
  */
 void
 circuit_build_times_set_timeout(circuit_build_times_t *cbt)
 {
-  long prev_timeout = tor_lround(cbt->timeout_ms/1000);
+  long prev_timeout;
   double timeout_rate;
 
   /*
@@ -1826,11 +2039,15 @@ circuit_build_times_set_timeout(circuit_build_times_t *cbt)
   if (circuit_build_times_disabled(get_options()))
     return;
 
+  if (circuit_build_times_recover_unusable(cbt, NULL))
+    return;
+
+  prev_timeout = tor_lround(cbt->timeout_ms/1000);
   if (!circuit_build_times_set_timeout_worker(cbt))
     return;
 
   if (cbt->timeout_ms < circuit_build_times_min_timeout()) {
-    log_info(LD_CIRC, "Set buildtimeout to low value %fms. Setting to %dms",
+    log_notice(LD_CIRC, "Set buildtimeout to low value %fms. Setting to %dms",
              cbt->timeout_ms, circuit_build_times_min_timeout());
     cbt->timeout_ms = circuit_build_times_min_timeout();
     if (cbt->close_ms < cbt->timeout_ms) {
@@ -1848,9 +2065,9 @@ circuit_build_times_set_timeout(circuit_build_times_t *cbt)
     log_info(LD_CIRC,
                "Based on %d circuit times, it looks like we don't need to "
                "wait so long for circuits to finish. We will now assume a "
-               "circuit is too slow to use after waiting %ld seconds.",
+               "circuit is too slow to use after waiting %ld milliseconds.",
                cbt->total_build_times,
-               tor_lround(cbt->timeout_ms/1000));
+               tor_lround(cbt->timeout_ms));
     log_info(LD_CIRC,
              "Circuit timeout data: %fms, %fms, Xm: %d, a: %f, r: %f",
              cbt->timeout_ms, cbt->close_ms, cbt->Xm, cbt->alpha,
@@ -1859,18 +2076,18 @@ circuit_build_times_set_timeout(circuit_build_times_t *cbt)
     log_info(LD_CIRC,
                "Based on %d circuit times, it looks like we need to wait "
                "longer for circuits to finish. We will now assume a "
-               "circuit is too slow to use after waiting %ld seconds.",
+               "circuit is too slow to use after waiting %ld milliseconds.",
                cbt->total_build_times,
-               tor_lround(cbt->timeout_ms/1000));
+               tor_lround(cbt->timeout_ms));
     log_info(LD_CIRC,
              "Circuit timeout data: %fms, %fms, Xm: %d, a: %f, r: %f",
              cbt->timeout_ms, cbt->close_ms, cbt->Xm, cbt->alpha,
              timeout_rate);
   } else {
     log_info(LD_CIRC,
-             "Set circuit build timeout to %lds (%fms, %fms, Xm: %d, a: %f,"
+             "Set circuit build timeout to %ldms (%fms, %fms, Xm: %d, a: %f,"
              " r: %f) based on %d circuit times",
-             tor_lround(cbt->timeout_ms/1000),
+             tor_lround(cbt->timeout_ms),
              cbt->timeout_ms, cbt->close_ms, cbt->Xm, cbt->alpha, timeout_rate,
              cbt->total_build_times);
   }
@@ -1890,62 +2107,4 @@ void
 circuit_build_times_update_last_circ(circuit_build_times_t *cbt)
 {
   cbt->last_circ_at = approx_time();
-}
-
-static void
-cbt_control_event_buildtimeout_set(const circuit_build_times_t *cbt,
-                                   buildtimeout_set_event_t type)
-{
-  char *args = NULL;
-  double qnt;
-  double timeout_rate = 0.0;
-  double close_rate = 0.0;
-
-  switch (type) {
-    case BUILDTIMEOUT_SET_EVENT_RESET:
-    case BUILDTIMEOUT_SET_EVENT_SUSPENDED:
-    case BUILDTIMEOUT_SET_EVENT_DISCARD:
-      qnt = 1.0;
-      break;
-    case BUILDTIMEOUT_SET_EVENT_COMPUTED:
-    case BUILDTIMEOUT_SET_EVENT_RESUME:
-    default:
-      qnt = circuit_build_times_quantile_cutoff();
-      break;
-  }
-
-  /* The timeout rate is the ratio of the timeout count over
-   * the total number of circuits attempted. The total number of
-   * circuits is (timeouts+succeeded), since every circuit
-   * either succeeds, or times out. "Closed" circuits are
-   * MEASURE_TIMEOUT circuits whose measurement period expired.
-   * All MEASURE_TIMEOUT circuits are counted in the timeouts stat
-   * before transitioning to MEASURE_TIMEOUT (in
-   * circuit_build_times_mark_circ_as_measurement_only()).
-   * MEASURE_TIMEOUT circuits that succeed are *not* counted as
-   * "succeeded". See circuit_build_times_handle_completed_hop().
-   *
-   * We cast the denominator
-   * to promote it to double before the addition, to avoid int32
-   * overflow. */
-  const double total_circuits =
-    ((double)cbt->num_circ_timeouts) + cbt->num_circ_succeeded;
-  if (total_circuits >= 1.0) {
-    timeout_rate = cbt->num_circ_timeouts / total_circuits;
-    close_rate = cbt->num_circ_closed / total_circuits;
-  }
-
-  tor_asprintf(&args, "TOTAL_TIMES=%lu "
-               "TIMEOUT_MS=%lu XM=%lu ALPHA=%f CUTOFF_QUANTILE=%f "
-               "TIMEOUT_RATE=%f CLOSE_MS=%lu CLOSE_RATE=%f",
-               (unsigned long)cbt->total_build_times,
-               (unsigned long)cbt->timeout_ms,
-               (unsigned long)cbt->Xm, cbt->alpha, qnt,
-               timeout_rate,
-               (unsigned long)cbt->close_ms,
-               close_rate);
-
-  control_event_buildtimeout_set(type, args);
-
-  tor_free(args);
 }

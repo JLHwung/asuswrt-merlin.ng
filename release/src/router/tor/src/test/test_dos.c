@@ -1,14 +1,15 @@
-/* Copyright (c) 2018-2019, The Tor Project, Inc. */
+/* Copyright (c) 2018-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 #define DOS_PRIVATE
-#define TOR_CHANNEL_INTERNAL_
+#define CHANNEL_OBJECT_PRIVATE
 #define CIRCUITLIST_PRIVATE
 
 #include "core/or/or.h"
 #include "core/or/dos.h"
 #include "core/or/circuitlist.h"
 #include "lib/crypt_ops/crypto_rand.h"
+#include "lib/time/compat_time.h"
 #include "feature/stats/geoip_stats.h"
 #include "core/or/channel.h"
 #include "feature/nodelist/microdesc.h"
@@ -17,11 +18,14 @@
 #include "feature/nodelist/routerlist.h"
 
 #include "feature/nodelist/networkstatus_st.h"
+#include "core/or/or_circuit_st.h"
 #include "core/or/or_connection_st.h"
 #include "feature/nodelist/routerstatus_st.h"
 
 #include "test/test.h"
 #include "test/log_test_helpers.h"
+
+static const uint64_t BILLION = 1000000000;
 
 static networkstatus_t *dummy_ns = NULL;
 static networkstatus_t *
@@ -58,28 +62,38 @@ mock_enable_dos_protection(const networkstatus_t *ns)
 static void
 test_dos_conn_creation(void *arg)
 {
+  uint64_t monotime_now = 0xfffffffe;
+
   (void) arg;
 
+  monotime_enable_test_mocking();
+  monotime_coarse_set_mock_time_nsec(monotime_now);
   MOCK(get_param_cc_enabled, mock_enable_dos_protection);
   MOCK(get_param_conn_enabled, mock_enable_dos_protection);
 
   /* Initialize test data */
   or_connection_t or_conn;
-  time_t now = 1281533250; /* 2010-08-11 13:27:30 UTC */
-  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&or_conn.real_addr,
+  memset(&or_conn, 0, sizeof or_conn);
+  time_t wallclock_now = 1281533250; /* 2010-08-11 13:27:30 UTC */
+  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&TO_CONN(&or_conn)->addr,
                                           "18.0.0.1"));
-  tor_addr_t *addr = &or_conn.real_addr;
+  tor_addr_t *addr = &TO_CONN(&or_conn)->addr;
 
   /* Get DoS subsystem limits */
   dos_init();
   uint32_t max_concurrent_conns = get_param_conn_max_concurrent_count(NULL);
 
   /* Introduce new client */
-  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, addr, NULL, now);
+  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, addr, NULL, wallclock_now);
   { /* Register many conns from this client but not enough to get it blocked */
     unsigned int i;
     for (i = 0; i < max_concurrent_conns; i++) {
-      dos_new_client_conn(&or_conn);
+      /* Don't trigger the connect() rate limitation so advance the clock 1
+       * second for each connection. */
+      monotime_coarse_set_mock_time_nsec(monotime_now += BILLION);
+      update_approx_time(++wallclock_now);
+      or_conn.tracked_for_dos_mitigation = 0;
+      dos_new_client_conn(&or_conn, NULL);
     }
   }
 
@@ -88,19 +102,81 @@ test_dos_conn_creation(void *arg)
             dos_conn_addr_get_defense_type(addr));
 
   /* Register another conn and check that new conns are not allowed anymore */
-  dos_new_client_conn(&or_conn);
+  or_conn.tracked_for_dos_mitigation = 0;
+  dos_new_client_conn(&or_conn, NULL);
   tt_int_op(DOS_CONN_DEFENSE_CLOSE, OP_EQ,
             dos_conn_addr_get_defense_type(addr));
 
   /* Close a client conn and see that a new conn will be permitted again */
   dos_close_client_conn(&or_conn);
+  or_conn.tracked_for_dos_mitigation = 0;
   tt_int_op(DOS_CONN_DEFENSE_NONE, OP_EQ,
             dos_conn_addr_get_defense_type(addr));
 
   /* Register another conn and see that defense measures get reactivated */
-  dos_new_client_conn(&or_conn);
+  dos_new_client_conn(&or_conn, NULL);
   tt_int_op(DOS_CONN_DEFENSE_CLOSE, OP_EQ,
             dos_conn_addr_get_defense_type(addr));
+
+ done:
+  dos_free_all();
+  monotime_disable_test_mocking();
+}
+
+/** Test that the DoS subsystem tracks IPv6 clients by /64. */
+static void
+test_dos_ipv6_prefix(void *arg)
+{
+  /* The time Marty McFly set to get back to the future in the parking lot. */
+  const time_t now = 499163040; /* 1985-10-26 01:24:00 PDT */
+  clientmap_entry_t *ent_a = NULL, *ent_b = NULL, *ent_c = NULL;
+  tor_addr_t addr_a, addr_b, addr_c;
+  or_connection_t or_conn;
+
+  (void) arg;
+
+  MOCK(get_param_cc_enabled, mock_enable_dos_protection);
+  MOCK(get_param_conn_enabled, mock_enable_dos_protection);
+  dos_init();
+
+  /* The first two share a /64, the third one is in the next /64. */
+  tt_int_op(AF_INET6, OP_EQ, tor_addr_parse(&addr_a, "2001:db8:1:2::1"));
+  tt_int_op(AF_INET6, OP_EQ,
+            tor_addr_parse(&addr_b, "2001:db8:1:2:ffff:ffff:ffff:ffff"));
+  tt_int_op(AF_INET6, OP_EQ, tor_addr_parse(&addr_c, "2001:db8:1:3::1"));
+
+  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, &addr_a, NULL, now);
+  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, &addr_b, NULL, now);
+  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, &addr_c, NULL, now);
+
+  /* Same /64, same entry. */
+  ent_a = geoip_lookup_client(&addr_a, NULL, GEOIP_CLIENT_CONNECT);
+  ent_b = geoip_lookup_client(&addr_b, NULL, GEOIP_CLIENT_CONNECT);
+  ent_c = geoip_lookup_client(&addr_c, NULL, GEOIP_CLIENT_CONNECT);
+  tt_assert(ent_a);
+  tt_assert(ent_c);
+  tt_ptr_op(ent_a, OP_EQ, ent_b);
+  tt_ptr_op(ent_a, OP_NE, ent_c);
+
+  /* Connections from the same /64 add up on the same counter. */
+  memset(&or_conn, 0, sizeof(or_conn));
+  tor_addr_copy(&TO_CONN(&or_conn)->addr, &addr_a);
+  dos_new_client_conn(&or_conn, NULL);
+  or_conn.tracked_for_dos_mitigation = 0;
+  tor_addr_copy(&TO_CONN(&or_conn)->addr, &addr_b);
+  dos_new_client_conn(&or_conn, NULL);
+  or_conn.tracked_for_dos_mitigation = 0;
+  tor_addr_copy(&TO_CONN(&or_conn)->addr, &addr_c);
+  dos_new_client_conn(&or_conn, NULL);
+
+  tt_uint_op(ent_a->dos_stats.conn_stats.concurrent_count, OP_EQ, 2);
+  tt_uint_op(ent_c->dos_stats.conn_stats.concurrent_count, OP_EQ, 1);
+
+  /* And closing one from that /64 takes it off the same counter. */
+  tor_addr_copy(&TO_CONN(&or_conn)->addr, &addr_b);
+  dos_close_client_conn(&or_conn);
+  tt_uint_op(ent_a->dos_stats.conn_stats.concurrent_count, OP_EQ, 1);
+  tt_uint_op(ent_c->dos_stats.conn_stats.concurrent_count, OP_EQ, 1);
 
  done:
   dos_free_all();
@@ -108,7 +184,7 @@ test_dos_conn_creation(void *arg)
 
 /** Helper mock: Place a fake IP addr for this channel in <b>addr_out</b> */
 static int
-mock_channel_get_addr_if_possible(channel_t *chan, tor_addr_t *addr_out)
+mock_channel_get_addr_if_possible(const channel_t *chan, tor_addr_t *addr_out)
 {
   (void)chan;
   tt_int_op(AF_INET,OP_EQ, tor_addr_parse(addr_out, "18.0.0.1"));
@@ -138,10 +214,11 @@ test_dos_circuit_creation(void *arg)
 
   /* Initialize test data */
   or_connection_t or_conn;
+  memset(&or_conn, 0, sizeof or_conn);
   time_t now = 1281533250; /* 2010-08-11 13:27:30 UTC */
-  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&or_conn.real_addr,
+  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&TO_CONN(&or_conn)->addr,
                                           "18.0.0.1"));
-  tor_addr_t *addr = &or_conn.real_addr;
+  tor_addr_t *addr = &TO_CONN(&or_conn)->addr;
 
   /* Get DoS subsystem limits */
   dos_init();
@@ -153,7 +230,8 @@ test_dos_circuit_creation(void *arg)
    * circuit counting subsystem */
   geoip_note_client_seen(GEOIP_CLIENT_CONNECT, addr, NULL, now);
   for (i = 0; i < min_conc_conns_for_cc ; i++) {
-    dos_new_client_conn(&or_conn);
+    or_conn.tracked_for_dos_mitigation = 0;
+    dos_new_client_conn(&or_conn, NULL);
   }
 
   /* Register new circuits for this client and conn, but not enough to get
@@ -202,9 +280,10 @@ test_dos_bucket_refill(void *arg)
   channel_init(chan);
   chan->is_client = 1;
   or_connection_t or_conn;
-  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&or_conn.real_addr,
+  memset(&or_conn, 0, sizeof or_conn);
+  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&TO_CONN(&or_conn)->addr,
                                           "18.0.0.1"));
-  tor_addr_t *addr = &or_conn.real_addr;
+  tor_addr_t *addr = &TO_CONN(&or_conn)->addr;
 
   /* Initialize DoS subsystem and get relevant limits */
   dos_init();
@@ -217,7 +296,7 @@ test_dos_bucket_refill(void *arg)
 
   /* Register this client */
   geoip_note_client_seen(GEOIP_CLIENT_CONNECT, addr, NULL, now);
-  dos_new_client_conn(&or_conn);
+  dos_new_client_conn(&or_conn, NULL);
 
   /* Fetch this client from the geoip cache and get its DoS structs */
   clientmap_entry_t *entry = geoip_lookup_client(addr, NULL,
@@ -411,19 +490,19 @@ test_dos_bucket_refill(void *arg)
   }
   tt_uint_op(current_circ_count, OP_EQ, 0);
   tt_uint_op(dos_stats->cc_stats.circuit_bucket, OP_EQ, current_circ_count);
-#endif
+#endif /* SIZEOF_TIME_T == 8 */
 
  done:
   tor_free(chan);
   dos_free_all();
 }
 
-/* Test if we avoid counting a known relay. */
+/* Test if we avoid counting a known relay. (We no longer do) */
 static void
 test_known_relay(void *arg)
 {
   clientmap_entry_t *entry = NULL;
-  routerstatus_t *rs = NULL; microdesc_t *md = NULL; routerinfo_t *ri = NULL;
+  routerstatus_t *rs = NULL;
 
   (void) arg;
 
@@ -443,10 +522,11 @@ test_known_relay(void *arg)
 
   /* Setup an OR conn so we can pass it to the DoS subsystem. */
   or_connection_t or_conn;
-  tor_addr_parse(&or_conn.real_addr, "42.42.42.42");
+  memset(&or_conn, 0, sizeof or_conn);
+  tor_addr_parse(&TO_CONN(&or_conn)->addr, "42.42.42.42");
 
   rs = tor_malloc_zero(sizeof(*rs));
-  rs->addr = tor_addr_to_ipv4h(&or_conn.real_addr);
+  tor_addr_copy(&rs->ipv4_addr, &TO_CONN(&or_conn)->addr);
   crypto_rand(rs->identity_digest, sizeof(rs->identity_digest));
   smartlist_add(dummy_ns->routerstatus_list, rs);
 
@@ -457,32 +537,26 @@ test_known_relay(void *arg)
 
   /* We have now a node in our list so we'll make sure we don't count it as a
    * client connection. */
-  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, &or_conn.real_addr, NULL, 0);
-  /* Suppose we have 5 connections in rapid succession, the counter should
-   * always be 0 because we should ignore this. */
-  dos_new_client_conn(&or_conn);
-  dos_new_client_conn(&or_conn);
-  dos_new_client_conn(&or_conn);
-  dos_new_client_conn(&or_conn);
-  dos_new_client_conn(&or_conn);
-  entry = geoip_lookup_client(&or_conn.real_addr, NULL, GEOIP_CLIENT_CONNECT);
+  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, &TO_CONN(&or_conn)->addr,
+                         NULL, 0);
+  /* Suppose we have 5 connections in rapid succession */
+  dos_new_client_conn(&or_conn, NULL);
+  or_conn.tracked_for_dos_mitigation = 0;
+  dos_new_client_conn(&or_conn, NULL);
+  or_conn.tracked_for_dos_mitigation = 0;
+  dos_new_client_conn(&or_conn, NULL);
+  or_conn.tracked_for_dos_mitigation = 0;
+  dos_new_client_conn(&or_conn, NULL);
+  or_conn.tracked_for_dos_mitigation = 0;
+  dos_new_client_conn(&or_conn, NULL);
+  entry = geoip_lookup_client(&TO_CONN(&or_conn)->addr, NULL,
+                              GEOIP_CLIENT_CONNECT);
   tt_assert(entry);
-  /* We should have a count of 0. */
-  tt_uint_op(entry->dos_stats.concurrent_count, OP_EQ, 0);
-
-  /* To make sure that his is working properly, make a unknown client
-   * connection and see if we do get it. */
-  tor_addr_parse(&or_conn.real_addr, "42.42.42.43");
-  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, &or_conn.real_addr, NULL, 0);
-  dos_new_client_conn(&or_conn);
-  dos_new_client_conn(&or_conn);
-  entry = geoip_lookup_client(&or_conn.real_addr, NULL, GEOIP_CLIENT_CONNECT);
-  tt_assert(entry);
-  /* We should have a count of 2. */
-  tt_uint_op(entry->dos_stats.concurrent_count, OP_EQ, 2);
+  /* We should have a count of 5. */
+  tt_uint_op(entry->dos_stats.conn_stats.concurrent_count, OP_EQ, 5);
 
  done:
-  routerstatus_free(rs); routerinfo_free(ri); microdesc_free(md);
+  routerstatus_free(rs);
   smartlist_clear(dummy_ns->routerstatus_list);
   networkstatus_vote_free(dummy_ns);
   dos_free_all();
@@ -492,11 +566,120 @@ test_known_relay(void *arg)
   UNMOCK(get_param_cc_enabled);
 }
 
+/** Test that the connection tracker of the DoS subsystem will block clients
+ *  who try to establish too many connections */
+static void
+test_dos_conn_rate(void *arg)
+{
+  (void) arg;
+
+  MOCK(get_param_cc_enabled, mock_enable_dos_protection);
+  MOCK(get_param_conn_enabled, mock_enable_dos_protection);
+
+  /* Initialize test data */
+  or_connection_t or_conn;
+  memset(&or_conn, 0, sizeof or_conn);
+  time_t now = 1281533250; /* 2010-08-11 13:27:30 UTC */
+  tt_int_op(AF_INET,OP_EQ, tor_addr_parse(&TO_CONN(&or_conn)->addr,
+                                          "18.0.0.1"));
+  tor_addr_t *addr = &TO_CONN(&or_conn)->addr;
+  update_approx_time(now);
+
+  /* Get DoS subsystem limits */
+  dos_init();
+  uint32_t burst_conn = get_param_conn_connect_burst(NULL);
+
+  /* Introduce new client */
+  geoip_note_client_seen(GEOIP_CLIENT_CONNECT, addr, NULL, now);
+  { /* Register many conns from this client but not enough to get it blocked */
+    unsigned int i;
+    for (i = 0; i < burst_conn - 1; i++) {
+      or_conn.tracked_for_dos_mitigation = 0;
+      dos_new_client_conn(&or_conn, NULL);
+    }
+  }
+
+  /* Check that new conns are still permitted */
+  tt_int_op(DOS_CONN_DEFENSE_NONE, OP_EQ,
+            dos_conn_addr_get_defense_type(addr));
+
+  /* Register another conn and check that new conns are not allowed anymore.
+   * We should have reached our burst. */
+  or_conn.tracked_for_dos_mitigation = 0;
+  dos_new_client_conn(&or_conn, NULL);
+  tt_int_op(DOS_CONN_DEFENSE_CLOSE, OP_EQ,
+            dos_conn_addr_get_defense_type(addr));
+
+  /* Advance the time 12 hours. It should still be blocked. */
+  update_approx_time(now + (12 * 60 * 60));
+  tt_int_op(DOS_CONN_DEFENSE_CLOSE, OP_EQ,
+            dos_conn_addr_get_defense_type(addr));
+
+  /* Advance the time 24 hours plus 13 hours. It should be unblocked.
+   * Remember, we had a random value between 24 hours and rand(24/2) thus
+   * adding 13 hours is safe. */
+  update_approx_time(now + (37 * 60 * 60));
+  tt_int_op(DOS_CONN_DEFENSE_NONE, OP_EQ,
+            dos_conn_addr_get_defense_type(addr));
+
+ done:
+  dos_free_all();
+}
+
+/** Test the one BEGIN_DIR per circuit limit. */
+static void
+test_dos_begindir_limit(void *arg)
+{
+  channel_t relay_chan = {0}, client_chan = {0};
+  or_circuit_t *relay_circ = NULL, *client_circ = NULL;
+  (void) arg;
+
+  channel_mark_client(&client_chan);
+  relay_circ = or_circuit_new(0, NULL);
+  relay_circ->p_chan = &relay_chan;
+  client_circ = or_circuit_new(0, NULL);
+  client_circ->p_chan = &client_chan;
+
+  /* Disabled: the allowance is used, but nothing is refused. */
+  dos_init();
+  tt_assert(!dos_begindir_should_refuse(relay_circ));
+  tt_uint_op(relay_circ->already_received_begindir, OP_EQ, 1);
+  tt_assert(!dos_begindir_should_refuse(relay_circ));
+  tt_u64_op(dos_get_num_begindir_rejected(), OP_EQ, 0);
+
+  /* Enabled: the circuit used its allowance before, so it is refused. */
+  MOCK(get_param_begindir_limit_enabled, mock_enable_dos_protection);
+  dos_init();
+  tt_assert(dos_begindir_should_refuse(relay_circ));
+  tt_u64_op(dos_get_num_begindir_rejected(), OP_EQ, 1);
+
+  /* Clients and bridges are never limited. */
+  tt_assert(!dos_begindir_should_refuse(client_circ));
+  tt_assert(!dos_begindir_should_refuse(client_circ));
+  tt_uint_op(client_circ->already_received_begindir, OP_EQ, 0);
+  tt_u64_op(dos_get_num_begindir_rejected(), OP_EQ, 1);
+
+ done:
+  UNMOCK(get_param_begindir_limit_enabled);
+  if (relay_circ) {
+    relay_circ->p_chan = NULL;
+    circuit_free_(TO_CIRCUIT(relay_circ));
+  }
+  if (client_circ) {
+    client_circ->p_chan = NULL;
+    circuit_free_(TO_CIRCUIT(client_circ));
+  }
+  dos_free_all();
+}
+
 struct testcase_t dos_tests[] = {
   { "conn_creation", test_dos_conn_creation, TT_FORK, NULL, NULL },
+  { "ipv6_prefix", test_dos_ipv6_prefix, TT_FORK, NULL, NULL },
   { "circuit_creation", test_dos_circuit_creation, TT_FORK, NULL, NULL },
   { "bucket_refill", test_dos_bucket_refill, TT_FORK, NULL, NULL },
   { "known_relay" , test_known_relay, TT_FORK,
     NULL, NULL },
+  { "conn_rate", test_dos_conn_rate, TT_FORK, NULL, NULL },
+  { "begindir_limit", test_dos_begindir_limit, TT_FORK, NULL, NULL },
   END_OF_TESTCASES
 };

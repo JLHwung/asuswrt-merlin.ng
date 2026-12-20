@@ -9,6 +9,8 @@ AC_DEFUN([TOR_EXTEND_CODEPATH],
 [
   if test -d "$1/lib"; then
     LDFLAGS="-L$1/lib $LDFLAGS"
+  elif test -d "$1/lib64"; then
+    LDFLAGS="-L$1/lib64 $LDFLAGS"
   else
     LDFLAGS="-L$1 $LDFLAGS"
   fi
@@ -28,6 +30,9 @@ AC_DEFUN([TOR_DEFINE_CODEPATH],
    if test -d "$1/lib"; then
      TOR_LDFLAGS_$2="-L$1/lib"
      TOR_LIBDIR_$2="$1/lib"
+   elif test -d "$1/lib64"; then
+     TOR_LDFLAGS_$2="-L$1/lib64"
+     TOR_LIBDIR_$2="$1/lib64"
    else
      TOR_LDFLAGS_$2="-L$1"
      TOR_LIBDIR_$2="$1"
@@ -166,7 +171,7 @@ AC_CACHE_CHECK([for $1 directory], tor_cv_library_$1_dir, [
 
   for tor_trydir in "$try$1dir" "(system)" "$prefix" /usr/local /usr/pkg $8; do
     LDFLAGS="$tor_saved_LDFLAGS"
-    LIBS="$tor_saved_LIBS $3"
+    LIBS="$3 $tor_saved_LIBS"
     CPPFLAGS="$tor_saved_CPPFLAGS"
 
     if test -z "$tor_trydir" ; then
@@ -219,7 +224,7 @@ AC_CACHE_CHECK([for $1 directory], tor_cv_library_$1_dir, [
   CPPFLAGS="$tor_saved_CPPFLAGS"
 ]) dnl end cache check
 
-LIBS="$LIBS $3"
+LIBS="$3 $LIBS"
 if test "$tor_cv_library_$1_dir" != "(system)"; then
    TOR_EXTEND_CODEPATH($tor_cv_library_$1_dir)
 fi

@@ -4183,10 +4183,12 @@ tor: $(OPENSSLDIR) zlib libevent-2.0.21 tor/Makefile
 	$(MAKE) -C $@ $(PARALLEL_BUILD)
 
 tor/Makefile:
-	(cd tor ; $(CONFIGURE) --with-libevent-dir=$(STAGEDIR)/usr \
+	(cd tor ; touch aclocal.m4 && touch configure && \
+		find . -name Makefile.in -exec touch {} + && touch orconfig.h.in && \
+		$(CONFIGURE) --with-libevent-dir=$(STAGEDIR)/usr \
 		--with-openssl-dir=$(TOP)/$(OPENSSLDIR) --with-zlib-dir=$(TOP)/zlib \
 		--disable-asciidoc --disable-unittests \
-		--disable-tool-name-check --disable-unittests \
+		--disable-tool-name-check --disable-module-dirauth \
 		CFLAGS="-I$(TOP)/$(OPENSSLDIR)/include" \
 		CPPFLAGS="-I$(TOP)/$(OPENSSLDIR)/include")
 

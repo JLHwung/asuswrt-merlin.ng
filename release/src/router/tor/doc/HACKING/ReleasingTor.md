@@ -1,178 +1,171 @@
-
-Putting out a new release
--------------------------
+# How to Release Tor
 
 Here are the steps that the maintainer should take when putting out a
-new Tor release:
+new Tor release. It is split in 3 stages and coupled with our Tor CI Release
+pipeline.
 
-=== 0. Preliminaries
+Before we begin, first rule is to make sure:
 
-1. Get at least two of weasel/arma/Sebastian to put the new
-   version number in their approved versions list.  Give them a few
-   days to do this if you can.
+   - Our CIs (*nix and Windows) pass for each version to release
+   - Coverity has no new alerts
 
-2. If this is going to be an important security release, give the packagers
-   some advance warning: See this list of packagers in IV.3 below.
+## 0. Security Release
 
-3. Given the release date for Tor, ask the TB team about the likely release
-   date of a TB that contains it.  See note below in "commit, upload,
-   announce".
+To start with, if you are doing a security release, this must be done few days
+prior to the release:
 
-=== I. Make sure it works
-
-1. Use it for a while, as a client, as a relay, as a hidden service,
-   and as a directory authority. See if it has any obvious bugs, and
-   resolve those.
-
-   As applicable, merge the `maint-X` branch into the `release-X` branch.
-   But you've been doing that all along, right?
-
-2. Are all of the jenkins builders happy?  See jenkins.torproject.org.
-
-   What about the bsd buildbots?
-         See http://buildbot.pixelminers.net/builders/
-
-   What about Coverity Scan?
-
-   What about clang scan-build?
-
-   Does 'make distcheck' complain?
-
-   How about 'make test-stem' and 'make test-network' and
-   `make test-network-full`?
-
-       - Are all those tests still happy with --enable-expensive-hardening ?
-
-   Any memory leaks?
+   1. If this is going to be an important security release, give the packagers
+      advance warning, via `tor-packagers@lists.torproject.org`.
 
 
-=== II. Write a changelog
+## 1. Preliminaries
+
+The following must be done **2 days** at the very least prior to the release:
+
+   1. Add the version(s) in the dirauth-conf git repository as the
+      RecommendedVersion and RequiredVersion so they can be approved by the
+      authorities and be in the consensus before the release.
+
+   2. Send a pre-release announcement to `tor-project@lists.torproject.org` in
+      order to inform every teams in Tor of the upcoming release. This is so
+      we can avoid creating release surprises and sync with other teams.
+
+   3. Ask the network-team to review the `changes/` files in all versions we
+      are about to release. This step is encouraged but not mandatory.
 
 
-1a. (Alpha release variant)
+## 2. Tarballs
 
-   Gather the `changes/*` files into a changelog entry, rewriting many
-   of them and reordering to focus on what users and funders would find
-   interesting and understandable.
+To build the tarballs to release, we need to launch the CI release pipeline:
 
-   To do this, first run `./scripts/maint/lintChanges.py changes/*` and
-   fix as many warnings as you can.  Then run `./scripts/maint/sortChanges.py
-   changes/* > changelog.in` to combine headings and sort the entries.
-   After that, it's time to hand-edit and fix the issues that lintChanges
-   can't find:
+   https://gitlab.torproject.org/tpo/core/tor-ci-release
 
-   1. Within each section, sort by "version it's a bugfix on", else by
-      numerical ticket order.
+The `versions.yml` needs to be modified with the Tor versions you want to
+release. Once done, git commit and push to trigger the release pipeline.
 
-   2. Clean them up:
+The first two stages (Preliminary and Patches) will be run automatically. The
+Build stage needs to be triggered manually once all generated patches have
+been merged upstream.
 
-      Make stuff very terse
+   1. Download the generated patches from the `Patches` stage.
 
-      Make sure each section name ends with a colon
+      Apply these patches to the `main` or `release` branch as appropriate.
+      (Version bumps apply to `maint`; anything touching the changelog should
+      apply only to `main` or `release`.)
 
-      Describe the user-visible problem right away
+      When updating the version, it will be on `maint` branches and so to
+      merge-forward, use `git merge -s ours`. For instance, if merging the
+      version change of `maint-0.4.5` into `maint-0.4.6`, do on `maint-0.4.6`
+      this command: `git merge -s ours maint-0.4.5`. And then you can proceed
+      with a git-merge-forward.
 
-      Mention relevant config options by name.  If they're rare or unusual,
-      remind people what they're for
+   2. For the ChangeLog and ReleaseNotes, you need to write a blurb at the top
+      explaining a bit the release.
 
-      Avoid starting lines with open-paren
+   3. Review, modify if needed, and merge them upstream.
 
-      Present and imperative tense: not past.
+   4. Manually trigger the `maintained` job in the `Build` stage so the CI can
+      build the tarballs without errors.
 
-      'Relays', not 'servers' or 'nodes' or 'Tor relays'.
+Once this is done, each selected developers need to build the tarballs in a
+reproducible way using:
 
-      "Stop FOOing", not "Fix a bug where we would FOO".
+   https://gitlab.torproject.org/tpo/core/tor-ci-reproducible
 
-      Try not to let any given section be longer than about a page. Break up
-      long sections into subsections by some sort of common subtopic. This
-      guideline is especially important when organizing Release Notes for
-      new stable releases.
+Steps are:
 
-      If a given changes stanza showed up in a different release (e.g.
-      maint-0.2.1), be sure to make the stanzas identical (so people can
-      distinguish if these are the same change).
+   1. Run `./build.sh` which will download everything you need, including the
+      latest tarballs from the release CI, and auto-commit the signatures if
+      the checksum match. You will need to confirm the commits.
 
-   3. Clean everything one last time.
+   2. If all is good, `git push origin main` your signatures.
 
-   4. Run `./scripts/maint/format_changelog.py --inplace` to make it prettier
+Once all signatures from all selected developers have been committed:
 
-1b. (old-stable release variant)
+   1. Manually trigger the `signature` job in the `Post-process` stage of the
+      CI release pipeline.
 
-   For stable releases that backport things from later, we try to compose
-   their releases, we try to make sure that we keep the changelog entries
-   identical to their original versions, with a 'backport from 0.x.y.z'
-   note added to each section.  So in this case, once you have the items
-   from the changes files copied together, don't use them to build a new
-   changelog: instead, look up the corrected versions that were merged
-   into ChangeLog in the master branch, and use those.
+   2. If it passes, the tarball(s) and signature(s) will be available as
+      artifacts and should be used for the release.
 
-2. Compose a short release blurb to highlight the user-facing
-   changes. Insert said release blurb into the ChangeLog stanza. If it's
-   a stable release, add it to the ReleaseNotes file too. If we're adding
-   to a release-* branch, manually commit the changelogs to the later
-   git branches too.
+   3. Put them on `dist.torproject.org`:
 
-3. If there are changes that require or suggest operator intervention
-   before or during the update, mail operators (either dirauth or relays
-   list) with a headline that indicates that an action is required or
-   appreciated.
+      Upload the tarball and its sig to the dist website:
 
-4. If you're doing the first stable release in a series, you need to
-   create a ReleaseNotes for the series as a whole.  To get started
-   there, copy all of the Changelog entries from the series into a new
-   file, and run `./scripts/maint/sortChanges.py` on it.  That will
-   group them by category.  Then kill every bugfix entry for fixing
-   bugs that were introduced within that release series; those aren't
-   relevant changes since the last series.  At that point, it's time
-   to start sorting and condensing entries.  (Generally, we don't edit the
-   text of existing entries, though.)
+         `rsync -avP tor-*.gz{,.asc} dist-master.torproject.org:/srv/dist-master.torproject.org/htdocs/`
+
+      Then, on dist-master.torproject.org, run:
+
+         `static-update-component dist.torproject.org`
+
+      For an alpha or latest stable, open an MR in
+      https://gitlab.torproject.org/tpo/web/tpo that updates the
+      `databags/versions.ini` to note the new version.
+
+      (NOTE: Due to #17805, there can only be one stable version listed at once.
+      Nonetheless, do not call your version "alpha" if it is stable, or people
+      will get confused.)
+
+      (NOTE: It will take a while for the website update scripts to update the
+      website.)
 
 
-=== III. Making the source release.
+## 3. Post Process
 
-1. In `maint-0.?.x`, bump the version number in `configure.ac` and run
-   `perl scripts/maint/updateVersions.pl` to update version numbers in other
-   places, and commit.  Then merge `maint-0.?.x` into `release-0.?.x`.
+Once the tarballs have been uploaded and are ready to be announced, we need to
+do the following:
 
-   (NOTE: To bump the version number, edit `configure.ac`, and then run
-   either `make`, or `perl scripts/maint/updateVersions.pl`, depending on
-   your version.)
+   1. Tag versions (`main` branch or `release` branch as appropriate) using
+      `git tag -s tor-0.x.y.z-<status>` and then push the tag(s):
+      `git push origin tor-0.x.y.z-<status>`
 
-   When you merge the maint branch forward to the next maint branch, or into
-   master, merge it with "-s ours" to avoid a needless version bump.
+      (This should be the `main` or `release` branch because that is the one
+      from which the tarballs are built.  We want our tags to match our
+      tarballs.)
 
-2. Make distcheck, put the tarball up in somewhere (how about your
-   homedir on your homedir on people.torproject.org?) , and tell `#tor`
-   about it. Wait a while to see if anybody has problems building it.
-   (Though jenkins is usually pretty good about catching these things.)
+   2. Merge upstream the artifacts from the `patches` job in the
+      `Post-process` stage of the CI release pipeline.
 
-=== IV. Commit, upload, announce
+      Like step (2.1) above, the `-dev` version bump need to be done manually
+      with a `git merge -s ours`.
 
-1. Sign the tarball, then sign and push the git tag:
+   3. Write and post the release announcement for the `forum.torproject.net`
+      in the `News -> Tor Release Announcement` category.
 
-        gpg -ba <the_tarball>
-        git tag -u <keyid> tor-0.3.x.y-status
-        git push origin tag tor-0.3.x.y-status
+      If possible, mention in which Tor Browser version (with dates) the
+      release will be in. This usually only applies to the latest stable.
 
-   (You must do this before you update the website: it relies on finding
-   the version by tag.)
+   4. Inform `tor-announce@lists.torproject.org` with the releasing pointing to
+      the Forum. Append the ChangeLog there. We do this until we can automate
+      such post from the forum directly.
 
-2. scp the tarball and its sig to the dist website, i.e.
-   `/srv/dist-master.torproject.org/htdocs/` on dist-master. When you want
-   it to go live, you run "static-update-component dist.torproject.org"
-   on dist-master.
+   5. Update torproject.org website by submitting a MR to
+      https://gitlab.torproject.org/tpo/web/tpo
 
-   In the webwml.git repository, `include/versions.wmi` and `Makefile`
-   to note the new version.
+      The `databags/versions.ini` file is the one to change with the newly
+      released version(s).
 
-   (NOTE: Due to #17805, there can only be one stable version listed at
-   once.  Nonetheless, do not call your version "alpha" if it is stable,
-   or people will get confused.)
+### New Stable
 
-3. Email the packagers (cc'ing tor-team) that a new tarball is up.
-   The current list of packagers is:
+   1. Create the `maint-x.y.z` and `release-x.y.z` branches at the version
+      tag. Then update the `./scripts/git/git-list-tor-branches.sh` with the
+      new version.
 
-       - {weasel,gk,mikeperry} at torproject dot org
+   2. Update `./scripts/git/git-list-tor-branches.sh` and
+      `./scripts/ci/ci-driver.sh` with the new version in `maint-x.y.z` and
+      then merge forward into main. (If you haven't pushed remotely the new
+      branches, merge the local branch).
+
+   3. In `main`, bump version to the next series: `tor-x.y.0-alpha-dev` and
+      then tag it: `git tag -s tor-x.y.0-alpha-dev`
+
+## Appendix: An alternative means to notify packagers
+
+If for some reason you need to contact a bunch of packagers without
+using the publicly archived tor-packagers list, you can try these
+people:
+
+       - {weasel,sysrqb,mikeperry} at torproject dot org
        - {blueness} at gentoo dot org
        - {paul} at invizbox dot io
        - {vincent} at invizbox dot com
@@ -183,40 +176,4 @@ new Tor release:
        - {simon} at sdeziel.info
        - {yuri} at freebsd.org
        - {mh+tor} at scrit.ch
-
-   Also, email tor-packagers@lists.torproject.org.
-
-4. Add the version number to Trac.  To do this, go to Trac, log in,
-    select "Admin" near the top of the screen, then select "Versions" from
-    the menu on the left.  At the right, there will be an "Add version"
-    box.  By convention, we enter the version in the form "Tor:
-    0.2.2.23-alpha" (or whatever the version is), and we select the date as
-    the date in the ChangeLog.
-
-5. Double-check: did the version get recommended in the consensus yet?  Is
-   the website updated?  If not, don't announce until they have the
-   up-to-date versions, or people will get confused.
-
-6. Mail the release blurb and ChangeLog to tor-talk (development release) or
-   tor-announce (stable).
-
-   Post the changelog on the blog as well. You can generate a
-   blog-formatted version of the changelog with the -B option to
-   format-changelog.
-
-   When you post, include an estimate of when the next TorBrowser
-   releases will come out that include this Tor release.  This will
-   usually track https://wiki.mozilla.org/RapidRelease/Calendar , but it
-   can vary.
-
-
-=== V. Aftermath and cleanup
-
-1. If it's a stable release, bump the version number in the
-    `maint-x.y.z` branch to "newversion-dev", and do a `merge -s ours`
-    merge to avoid taking that change into master.
-
-2. Forward-port the ChangeLog (and ReleaseNotes if appropriate).
-
-3. Keep an eye on the blog post, to moderate comments and answer questions.
-
+       - {security} at brave.com

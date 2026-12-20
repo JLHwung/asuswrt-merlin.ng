@@ -1,14 +1,20 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
+
+/**
+ * @file node_st.h
+ * @brief Node information structure.
+ **/
 
 #ifndef NODE_ST_H
 #define NODE_ST_H
 
 #include "feature/hs/hsdir_index_st.h"
 #include "lib/crypt_ops/crypto_ed25519.h"
+#include "ext/ht.h"
 
 /** A node_t represents a Tor router.
  *
@@ -64,8 +70,17 @@ struct node_t {
   unsigned int is_exit:1; /**< Do we think this is an OK exit? */
   unsigned int is_bad_exit:1; /**< Do we think this exit is censored, borked,
                                * or otherwise nasty? */
+  /** Is this unsuitable for use as anything besides a middle relay? */
+  unsigned int is_middle_only:1;
   unsigned int is_hs_dir:1; /**< True iff this router is a hidden service
                              * directory according to the authorities. */
+  unsigned int strip_guard:1; /**< True iff we should strip the Guard flag. */
+  unsigned int strip_hsdir:1; /**< True iff we should strip the HSDir flag. */
+  unsigned int strip_v2dir:1; /**< True iff we should strip the V2Dir flag. */
+  /** True iff this identity is pinned as HSDir by "!pinhsdir" in
+   * approved-routers. Address pins are checked when voting.
+   * Only applies to directory caches. MiddleOnly and strip_hsdir win. */
+  unsigned int pin_hsdir:1;
 
   /* Local info: warning state. */
 
@@ -78,12 +93,11 @@ struct node_t {
 
   /* Local info: derived. */
 
-  /** True if the IPv6 OR port is preferred over the IPv4 OR port.
-   * XX/teor - can this become out of date if the torrc changes? */
+  /** True if the IPv6 OR port is preferred over the IPv4 OR port. */
   unsigned int ipv6_preferred:1;
 
   /** According to the geoip db what country is this router in? */
-  /* XXXprop186 what is this suppose to mean with multiple OR ports? */
+  /* IPv6: what is this supposed to mean with multiple OR ports? */
   country_t country;
 
   /* The below items are used only by authdirservers for
@@ -92,6 +106,12 @@ struct node_t {
   /** When was the last time we could reach this OR? */
   time_t last_reachable;        /* IPv4. */
   time_t last_reachable6;       /* IPv6. */
+  /** Have we reached this OR at the IPv4/IPv6 ORPort of its current
+   * descriptor?  Unlike last_reachable{,6}, these are cleared whenever the
+   * descriptor goes away, so they never vouch for an address we didn't
+   * test. Used for AuthDirMaxServersPerAddr. */
+  unsigned int reached_ipv4_orport:1;
+  unsigned int reached_ipv6_orport:1;
 
   /* Hidden service directory index data. This is used by a service or client
    * in order to know what's the hs directory index for this node at the time
@@ -99,4 +119,4 @@ struct node_t {
   struct hsdir_index_t hsdir_index;
 };
 
-#endif
+#endif /* !defined(NODE_ST_H) */

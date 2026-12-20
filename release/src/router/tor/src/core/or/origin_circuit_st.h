@@ -1,8 +1,13 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
+
+/**
+ * @file origin_circuit_st.h
+ * @brief Origin circuit structure.
+ **/
 
 #ifndef ORIGIN_CIRCUIT_ST_H
 #define ORIGIN_CIRCUIT_ST_H
@@ -49,7 +54,7 @@ enum path_state_t {
     /** Did any SOCKS streams or hidserv introductions actually succeed on
       * this circuit?
       *
-      * If any streams detatch/fail from this circuit, the code transitions
+      * If any streams detach/fail from this circuit, the code transitions
       * the circuit back to PATH_STATE_USE_ATTEMPTED to ensure we probe. See
       * pathbias_mark_use_rollback() for that.
       */
@@ -75,11 +80,18 @@ struct origin_circuit_t {
   circuit_t base_;
 
   /** Linked list of AP streams (or EXIT streams if hidden service)
-   * associated with this circuit. */
+   * associated with this circuit.
+   *
+   * Any updates to this pointer must be followed with
+   * conflux_update_p_streams(). */
   edge_connection_t *p_streams;
 
   /** Smartlist of half-closed streams (half_edge_t*) that still
-   * have pending activity */
+   * have pending activity.
+   *
+   * Any updates to this pointer must be followed with
+   * conflux_update_half_streams().
+   */
   smartlist_t *half_streams;
 
   /** Bytes read on this circuit since last call to
@@ -123,8 +135,8 @@ struct origin_circuit_t {
    */
   crypt_path_t *cpath;
 
-  /** Holds all rendezvous data on either client or service side. */
-  rend_data_t *rend_data;
+  /** Channel first-hop success count when our CREATE was queued. */
+  uint64_t first_hop_success_count_at_create;
 
   /** Holds hidden service identifier on either client or service side. This
    * is for both introduction and rendezvous circuit. */
@@ -161,6 +173,28 @@ struct origin_circuit_t {
    * connections to this circuit. */
   unsigned int unusable_for_new_conns : 1;
 
+  /* If this flag is set (due to padding negotiation failure), we should
+   * not try to negotiate further circuit padding. */
+  unsigned padding_negotiation_failed : 1;
+
+  /**
+   * If this flag is set, then a controller chose the first hop of this
+   * circuit's path, and it's okay to ignore checks that we'd usually do
+   * on this circuit's first hop.
+   *
+   * This flag is distinct from the CIRCUIT_PURPOSE_CONTROLLER purpose: the
+   * purpose indicates _what tor can use the circuit for_.  Controller-created
+   * circuits can still have the CIRCUIT_PURPOSE_GENERAL purpose if Tor is
+   * allowed to attach streams to them.
+   */
+  unsigned first_hop_from_controller : 1;
+
+  /**
+   * If true, this circuit's path has been chosen, in full or in part,
+   * by the controller API, and it's okay to ignore checks that we'd
+   * usually do on the path as whole. */
+  unsigned int any_hop_from_controller : 1;
+
   /**
    * Tristate variable to guard against pathbias miscounting
    * due to circuit purpose transitions changing the decision
@@ -181,33 +215,41 @@ struct origin_circuit_t {
    * (in host byte order) for response comparison. */
   uint32_t pathbias_probe_nonce;
 
-  /** Set iff this is a hidden-service circuit which has timed out
-   * according to our current circuit-build timeout, but which has
-   * been kept around because it might still succeed in connecting to
-   * its destination, and which is not a fully-connected rendezvous
-   * circuit.
-   *
-   * (We clear this flag for client-side rendezvous circuits when they
-   * are 'joined' to the other side's rendezvous circuit, so that
-   * connection_ap_handshake_attach_circuit can put client streams on
-   * the circuit.  We also clear this flag for service-side rendezvous
-   * circuits when they are 'joined' to a client's rend circ, but only
-   * for symmetry with the client case.  Client-side introduction
-   * circuits are closed when we get a joined rend circ, and
-   * service-side introduction circuits never have this flag set.) */
-  unsigned int hs_circ_has_timed_out : 1;
+  /** This is nonzero iff hs_with_pow_circ is set and there was a valid proof
+   * of work solution associated with this circuit. */
+  uint32_t hs_pow_effort;
+
+  /** Set iff this is a hidden-service circuit for a HS with PoW defenses
+   * enabled, so that we know to be more lenient with timing out the
+   * circuit-build to allow the service time to work through the queue of
+   * requests. */
+  unsigned int hs_with_pow_circ : 1;
+
+  /** Set iff this intro circ required a pow, and it has already queued
+   * the pow with the cpuworker and is awaiting a reply. */
+  unsigned int hs_currently_solving_pow : 1;
 
   /** Set iff this circuit has been given a relaxed timeout because
    * no circuits have opened. Used to prevent spamming logs. */
   unsigned int relaxed_timeout : 1;
 
-  /** Set iff this is a service-side rendezvous circuit for which a
-   * new connection attempt has been launched.  We consider launching
-   * a new service-side rend circ to a client when the previous one
-   * fails; now that we don't necessarily close a service-side rend
-   * circ when we launch a new one to the same client, this flag keeps
-   * us from launching two retries for the same failed rend circ. */
-  unsigned int hs_service_side_rend_circ_has_been_relaunched : 1;
+  /** The initial three-hop CBT observation was handled, even if discarded.
+   * Later extensions must not contribute adaptive failure observations. */
+  unsigned int cbt_prefix_measurement_done : 1;
+
+  /** The CBT close deadline was handled, possibly before probe expiry. */
+  unsigned int cbt_measurement_closed : 1;
+
+  /** This attempt predates recovery from an unusable CBT history. */
+  unsigned int cbt_observation_invalidated : 1;
+
+  /** A counted soft timeout still needs first-hop qualification. */
+  unsigned int cbt_timeout_pending_qualification : 1;
+
+  /** Diagnostic bookkeeping only; none of these bits change timeout policy. */
+  unsigned int cbt_soft_timeout_before_firsthop : 1;
+  unsigned int cbt_expiry_reported : 1;
+  unsigned int cbt_exclusion_reported : 1;
 
   /** What commands were sent over this circuit that decremented the
    * RELAY_EARLY counter? This is for debugging task 878. */
@@ -269,7 +311,7 @@ struct origin_circuit_t {
   int session_group;
   unsigned nym_epoch;
   size_t socks_username_len;
-  uint8_t socks_password_len;
+  size_t socks_password_len;
   /* Note that the next two values are NOT NUL-terminated; see
      socks_username_len and socks_password_len for their lengths. */
   char *socks_username;
@@ -291,4 +333,4 @@ struct origin_circuit_t {
 
 };
 
-#endif
+#endif /* !defined(ORIGIN_CIRCUIT_ST_H) */

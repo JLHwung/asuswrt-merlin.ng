@@ -1,7 +1,7 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -13,18 +13,19 @@
 #define TOR_GEOIP_STATS_H
 
 #include "core/or/dos.h"
+#include "ext/ht.h"
 
 /** Indicates an action that we might be noting geoip statistics on.
  * Note that if we're noticing CONNECT, we're a bridge, and if we're noticing
  * the others, we're not.
  */
 typedef enum {
-  /** We've noticed a connection as a bridge relay or entry guard. */
+  /** An incoming ORPort connection */
   GEOIP_CLIENT_CONNECT = 0,
   /** We've served a networkstatus consensus as a directory server. */
   GEOIP_CLIENT_NETWORKSTATUS = 1,
 } geoip_client_action_t;
-/** Indicates either a positive reply or a reason for rejectng a network
+/** Indicates either a positive reply or a reason for rejecting a network
  * status request that will be included in geoip statistics. */
 typedef enum {
   /** Request is answered successfully. */
@@ -40,8 +41,11 @@ typedef enum {
   GEOIP_REJECT_NOT_MODIFIED = 4,
   /** Directory is busy. */
   GEOIP_REJECT_BUSY = 5,
+  /** We began to serve the request, and when we feel we have finished
+   * serving it we will note this with a GEOIP_SUCCESS call too. */
+  GEOIP_SERVED = 6,
 } geoip_ns_response_t;
-#define GEOIP_NS_RESPONSE_NUM 6
+#define GEOIP_NS_RESPONSE_NUM 7
 
 /** Directory requests that we are measuring can be either direct or
  * tunneled. */
@@ -77,6 +81,7 @@ typedef enum {
  * countries have them blocked, or the DoS mitigation subsystem if enabled. */
 typedef struct clientmap_entry_t {
   HT_ENTRY(clientmap_entry_t) node;
+  /** Canonical address: IPv4 /32 or IPv6 /64. */
   tor_addr_t addr;
   /* Name of pluggable transport used by this client. NULL if no
      pluggable transport was used. */
@@ -103,6 +108,8 @@ void geoip_remove_old_clients(time_t cutoff);
 clientmap_entry_t *geoip_lookup_client(const tor_addr_t *addr,
                                        const char *transport_name,
                                        geoip_client_action_t action);
+bool geoip_client_entry_matches_addr(const clientmap_entry_t *entry,
+                                     const tor_addr_t *addr);
 size_t geoip_client_cache_total_allocation(void);
 size_t geoip_client_cache_handle_oom(time_t now, size_t min_remove_bytes);
 

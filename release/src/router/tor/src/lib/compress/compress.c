@@ -1,6 +1,6 @@
 /* Copyright (c) 2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -29,10 +29,12 @@
 #include "lib/compress/compress.h"
 #include "lib/compress/compress_lzma.h"
 #include "lib/compress/compress_none.h"
+#include "lib/compress/compress_sys.h"
 #include "lib/compress/compress_zlib.h"
 #include "lib/compress/compress_zstd.h"
 #include "lib/intmath/cmp.h"
 #include "lib/malloc/malloc.h"
+#include "lib/subsys/subsys.h"
 #include "lib/thread/threads.h"
 
 /** Total number of bytes allocated for compression state overhead. */
@@ -51,9 +53,12 @@ static atomic_counter_t total_compress_allocation;
  * MAX_UNCOMPRESSION_FACTOR. Within those parameters, there's a reasonably
  * large range of possible values. IMO, anything over 8 is probably safe; IMO
  * anything under 50 is probably sufficient.
+ *
+ * 2025-10-01: (ahf) Bumped to 5 MB to avoid the situation described in
+ * tor#40739.
  */
 #define MAX_UNCOMPRESSION_FACTOR 25
-#define CHECK_FOR_COMPRESSION_BOMB_AFTER (1024*64)
+#define CHECK_FOR_COMPRESSION_BOMB_AFTER (5 * 1024 * 1024)
 /** @} */
 
 /** Return true if uncompressing an input of size <b>in_size</b> to an input of
@@ -64,7 +69,17 @@ tor_compress_is_compression_bomb,(size_t size_in, size_t size_out))
   if (size_in == 0 || size_out < CHECK_FOR_COMPRESSION_BOMB_AFTER)
     return 0;
 
-  return (size_out / size_in > MAX_UNCOMPRESSION_FACTOR);
+  double compression_factor = (double)size_out / size_in;
+  if (compression_factor > MAX_UNCOMPRESSION_FACTOR) {
+    log_warn(LD_GENERAL,
+             "Detected possible compression bomb with "
+             "input size = %"TOR_PRIuSZ" and output size = %"TOR_PRIuSZ" "
+             "(compression factor = %.2f)",
+             size_in, size_out, compression_factor);
+    return 1;
+  }
+
+  return 0;
 }
 
 /** Guess the size that <b>in_len</b> will be after compression or
@@ -138,6 +153,23 @@ tor_compress_impl(int compress,
           // More data is present, and we're decompressing.  So we may need to
           // reinitialize the stream if we are handling multiple concatenated
           // inputs.
+
+          /* Check the cumulative ratio across all sub-streams before
+           * reinitializing: the inner per-sub-stream bomb check resets to zero
+           * with each new backend state, so without this check an attacker can
+           * concatenate many sub-streams each just under
+           * CHECK_FOR_COMPRESSION_BOMB_AFTER bytes of output and escape
+           * detection entirely. Both subtractions are safe: outptr >= *out
+           * always (it only advances forward, and out_alloc is bounded by
+           * SIZE_T_CEILING/2), and in_len <= in_len_orig always (input is only
+           * consumed). */
+          const size_t out_so_far = (size_t)(outptr - *out);
+          const size_t in_so_far = in_len_orig - in_len;
+          if (tor_compress_is_compression_bomb(in_so_far, out_so_far)) {
+            log_warn(LD_DIR, "Possible compression bomb across concatenated "
+                     "streams; abandoning.");
+            goto err;
+          }
           tor_compress_free(stream);
           stream = tor_compress_new(compress, method, compression_level);
           if (stream == NULL) {
@@ -660,7 +692,7 @@ tor_compress_state_size(const tor_compress_state_t *state)
 }
 
 /** Initialize all compression modules. */
-void
+int
 tor_compress_init(void)
 {
   atomic_counter_init(&total_compress_allocation);
@@ -668,6 +700,8 @@ tor_compress_init(void)
   tor_zlib_init();
   tor_lzma_init();
   tor_zstd_init();
+
+  return 0;
 }
 
 /** Warn if we had any problems while setting up our compression libraries.
@@ -677,5 +711,21 @@ tor_compress_init(void)
 void
 tor_compress_log_init_warnings(void)
 {
+  // XXXX can we move this into tor_compress_init() after all?  log.c queues
+  // XXXX log messages at startup.
   tor_zstd_warn_if_version_mismatched();
 }
+
+static int
+subsys_compress_initialize(void)
+{
+  return tor_compress_init();
+}
+
+const subsys_fns_t sys_compress = {
+  .name = "compress",
+  SUBSYS_DECLARE_LOCATION(),
+  .supported = true,
+  .level = -55,
+  .initialize = subsys_compress_initialize,
+};

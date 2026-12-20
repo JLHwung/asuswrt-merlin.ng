@@ -1,10 +1,11 @@
 /* Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 #include "orconfig.h"
 #define ROUTER_PRIVATE
+#define ROUTERKEYS_PRIVATE
 #include "core/or/or.h"
 #include "app/config/config.h"
 #include "feature/relay/router.h"
@@ -51,7 +52,7 @@ test_routerkeys_write_fingerprint(void *arg)
   tt_int_op(crypto_pk_cmp_keys(get_server_identity_key(),key),OP_EQ,0);
 
   /* Write fingerprint file */
-  tt_int_op(0, OP_EQ, router_write_fingerprint(0));
+  tt_int_op(0, OP_EQ, router_write_fingerprint(0, 0));
   cp = read_file_to_str(get_fname("write_fingerprint/fingerprint"),
                         0, NULL);
   crypto_pk_get_fingerprint(key, fp, 0);
@@ -61,7 +62,7 @@ test_routerkeys_write_fingerprint(void *arg)
   tor_free(cp2);
 
   /* Write hashed-fingerprint file */
-  tt_int_op(0, OP_EQ, router_write_fingerprint(1));
+  tt_int_op(0, OP_EQ, router_write_fingerprint(1, 0));
   cp = read_file_to_str(get_fname("write_fingerprint/hashed-fingerprint"),
                         0, NULL);
   crypto_pk_get_hashed_fingerprint(key, fp);
@@ -73,7 +74,7 @@ test_routerkeys_write_fingerprint(void *arg)
   /* Replace outdated file */
   write_str_to_file(get_fname("write_fingerprint/hashed-fingerprint"),
                     "junk goes here", 0);
-  tt_int_op(0, OP_EQ, router_write_fingerprint(1));
+  tt_int_op(0, OP_EQ, router_write_fingerprint(1, 0));
   cp = read_file_to_str(get_fname("write_fingerprint/hashed-fingerprint"),
                         0, NULL);
   crypto_pk_get_hashed_fingerprint(key, fp);
@@ -87,6 +88,51 @@ test_routerkeys_write_fingerprint(void *arg)
   set_client_identity_key(NULL);
   tor_free(cp);
   tor_free(cp2);
+}
+
+static void
+test_routerkeys_write_ed25519_identity(void *arg)
+{
+  crypto_pk_t *key = pk_generate(2);
+  or_options_t *options = get_options_mutable();
+  time_t now = time(NULL);
+  const char *ddir = get_fname("write_fingerprint");
+  char *cp = NULL, *cp2 = NULL;
+  char ed25519_id[BASE64_DIGEST256_LEN + 1];
+
+  (void) arg;
+
+  tt_assert(key);
+
+  options->ORPort_set = 1; /* So that we can get the server ID key */
+  tor_free(options->DataDirectory);
+  options->DataDirectory = tor_strdup(ddir);
+  options->Nickname = tor_strdup("haflinger");
+  set_server_identity_key(key);
+  set_client_identity_key(crypto_pk_dup_key(key));
+
+  load_ed_keys(options, now);
+  tt_assert(get_master_identity_key());
+
+  tt_int_op(0, OP_EQ, check_private_dir(ddir, CPD_CREATE, NULL));
+
+  /* Write fingerprint file */
+  tt_int_op(0, OP_EQ, router_write_fingerprint(0, 1));
+  cp = read_file_to_str(get_fname("write_fingerprint/fingerprint-ed25519"),
+                        0, NULL);
+  digest256_to_base64(ed25519_id,
+                      (const char *) get_master_identity_key()->pubkey);
+  tor_asprintf(&cp2, "haflinger %s\n", ed25519_id);
+  tt_str_op(cp, OP_EQ, cp2);
+  tor_free(cp);
+  tor_free(cp2);
+
+ done:
+  crypto_pk_free(key);
+  set_client_identity_key(NULL);
+  tor_free(cp);
+  tor_free(cp2);
+  routerkeys_free_all();
 }
 
 static void
@@ -106,7 +152,7 @@ test_routerkeys_ed_certs(void *args)
   for (int i = 0; i <= 1; ++i) {
     uint32_t flags = i ? CERT_FLAG_INCLUDE_SIGNING_KEY : 0;
 
-    cert[i] = tor_cert_create(&kp1, 5, &kp2.pubkey, now, 10000, flags);
+    cert[i] = tor_cert_create_ed25519(&kp1, 5, &kp2.pubkey, now, 10000, flags);
     tt_assert(cert[i]);
 
     tt_uint_op(cert[i]->sig_bad, OP_EQ, 0);
@@ -399,7 +445,7 @@ test_routerkeys_ed_key_init_split(void *arg)
   tt_assert(kp2 != NULL);
   tt_assert(cert == NULL);
   tt_mem_op(&kp1->pubkey, OP_EQ, &kp2->pubkey, sizeof(kp2->pubkey));
-  tt_assert(tor_mem_is_zero((char*)kp2->seckey.seckey,
+  tt_assert(fast_mem_is_zero((char*)kp2->seckey.seckey,
                             sizeof(kp2->seckey.seckey)));
   ed25519_keypair_free(kp2); kp2 = NULL;
 
@@ -409,7 +455,7 @@ test_routerkeys_ed_key_init_split(void *arg)
   tt_assert(kp2 != NULL);
   tt_assert(cert == NULL);
   tt_mem_op(&kp1->pubkey, OP_EQ, &kp2->pubkey, sizeof(kp2->pubkey));
-  tt_assert(tor_mem_is_zero((char*)kp2->seckey.seckey,
+  tt_assert(fast_mem_is_zero((char*)kp2->seckey.seckey,
                             sizeof(kp2->seckey.seckey)));
   ed25519_keypair_free(kp2); kp2 = NULL;
 
@@ -455,11 +501,11 @@ test_routerkeys_ed_keys_init_all(void *arg)
   options->TestingLinkKeySlop = 2*3600;
 
 #ifdef _WIN32
-  mkdir(dir);
-  mkdir(keydir);
+  tt_int_op(0, OP_EQ, mkdir(dir));
+  tt_int_op(0, OP_EQ, mkdir(keydir));
 #else
-  mkdir(dir, 0700);
-  mkdir(keydir, 0700);
+  tt_int_op(0, OP_EQ, mkdir(dir, 0700));
+  tt_int_op(0, OP_EQ, mkdir(keydir, 0700));
 #endif /* defined(_WIN32) */
 
   options->DataDirectory = dir;
@@ -690,11 +736,93 @@ test_routerkeys_rsa_ed_crosscert(void *arg)
   tor_free(cc);
 }
 
+static void
+test_routerkeys_family_key_fname(void *arg)
+{
+  (void)arg;
+
+  tt_assert(is_family_key_fname("hello.secret_family_key"));
+  tt_assert(is_family_key_fname("xyzzy.secret_family_key"));
+  tt_assert(is_family_key_fname("909.secret_family_key"));
+  tt_assert(! is_family_key_fname("zzz.secret_family_key~"));
+  tt_assert(! is_family_key_fname("secret_family_key"));
+
+ done:
+  ;
+}
+
+static void
+test_routerkeys_load_family_keys(void *arg)
+{
+  (void) arg;
+  char *dname = tor_strdup(get_fname_rnd("fkeys"));
+  char *fname = NULL;
+  or_options_t *options = get_options_mutable();
+  ed25519_public_key_t pubkey;
+
+#ifdef _WIN32
+  tt_assert(0==mkdir(dname));
+#else
+  tt_assert(0==mkdir(dname,0700));
+#endif
+
+  options->FamilyIds = smartlist_new();
+
+  // Not a family key, will be ignored
+  tor_asprintf(&fname, "%s"PATH_SEPARATOR"junk.1", dname);
+  write_str_to_file(fname, "hello world", 0);
+  tor_free(fname);
+
+  tt_int_op(0, OP_EQ, load_family_id_keys_impl(options, dname));
+  tt_int_op(0, OP_EQ, smartlist_len(get_current_family_id_keys()));
+
+  // Create a family key; make sure we can load it.
+  tor_asprintf(&fname, "%s"PATH_SEPARATOR"cg.secret_family_key", dname);
+  tt_int_op(0, OP_EQ, create_family_id_key(fname, &pubkey));
+  tor_free(fname);
+  smartlist_add(options->FamilyIds, tor_memdup(&pubkey, sizeof(pubkey)));
+
+  tt_int_op(0, OP_EQ, load_family_id_keys_impl(options, dname));
+  tt_int_op(1, OP_EQ, smartlist_len(get_current_family_id_keys()));
+
+  //Try a second key.
+  tor_asprintf(&fname, "%s"PATH_SEPARATOR"eb.secret_family_key", dname);
+  tt_int_op(0, OP_EQ, create_family_id_key(fname, &pubkey));
+  smartlist_add(options->FamilyIds, tor_memdup(&pubkey, sizeof(pubkey)));
+  tor_free(fname);
+
+  tt_int_op(0, OP_EQ, load_family_id_keys_impl(options, dname));
+  tt_int_op(2, OP_EQ, smartlist_len(get_current_family_id_keys()));
+
+  // Try an unlisted key, make sure it isn't loaded.
+  tor_asprintf(&fname, "%s"PATH_SEPARATOR"gt.secret_family_key", dname);
+  tt_int_op(0, OP_EQ, create_family_id_key(fname, &pubkey));
+  // Do not add to FamilyIDs here; we're leaving it unlisted.
+  tor_free(fname);
+
+  tt_int_op(0, OP_EQ, load_family_id_keys_impl(options, dname));
+  tt_int_op(2, OP_EQ, smartlist_len(get_current_family_id_keys()));
+
+  // Make a junk key, make sure it causes an error.
+  tor_asprintf(&fname, "%s"PATH_SEPARATOR"xyz.secret_family_key", dname);
+  write_str_to_file(fname, "hello world", 0);
+  tor_free(fname);
+
+  tt_int_op(-1, OP_EQ, load_family_id_keys_impl(options, dname));
+  // keys unchanged
+  tt_int_op(2, OP_EQ, smartlist_len(get_current_family_id_keys()));
+
+ done:
+  tor_free(dname);
+  tor_free(fname);
+}
+
 #define TEST(name, flags)                                       \
   { #name , test_routerkeys_ ## name, (flags), NULL, NULL }
 
 struct testcase_t routerkeys_tests[] = {
   TEST(write_fingerprint, TT_FORK),
+  TEST(write_ed25519_identity, TT_FORK),
   TEST(ed_certs, TT_FORK),
   TEST(ed_key_create, TT_FORK),
   TEST(ed_key_init_basic, TT_FORK),
@@ -703,5 +831,7 @@ struct testcase_t routerkeys_tests[] = {
   TEST(cross_certify_ntor, 0),
   TEST(cross_certify_tap, 0),
   TEST(rsa_ed_crosscert, 0),
+  TEST(family_key_fname, 0),
+  TEST(load_family_keys, TT_FORK),
   END_OF_TESTCASES
 };

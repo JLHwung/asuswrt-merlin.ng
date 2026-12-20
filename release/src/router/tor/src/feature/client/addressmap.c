@@ -1,7 +1,7 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -22,8 +22,7 @@
 #include "core/or/circuituse.h"
 #include "app/config/config.h"
 #include "core/or/connection_edge.h"
-#include "feature/control/control.h"
-#include "feature/relay/dns.h"
+#include "feature/control/control_events.h"
 #include "feature/nodelist/nodelist.h"
 #include "feature/nodelist/routerset.h"
 
@@ -146,11 +145,11 @@ addressmap_virtaddress_remove(const char *address, addressmap_entry_t *ent)
       strmap_get(virtaddress_reversemap, ent->new_address);
     /*log_fn(LOG_NOTICE,"remove reverse mapping for %s",ent->new_address);*/
     if (ve) {
-      if (!strcmp(address, ve->ipv4_address))
+      if (!strcmp_opt(address, ve->ipv4_address))
         tor_free(ve->ipv4_address);
-      if (!strcmp(address, ve->ipv6_address))
+      if (!strcmp_opt(address, ve->ipv6_address))
         tor_free(ve->ipv6_address);
-      if (!strcmp(address, ve->hostname_address))
+      if (!strcmp_opt(address, ve->hostname_address))
         tor_free(ve->hostname_address);
       if (!ve->ipv4_address && !ve->ipv6_address && !ve->hostname_address) {
         tor_free(ve);
@@ -373,8 +372,8 @@ addressmap_match_superdomains(char *address)
  * expiry time of the result, or to <b>time_max</b> if the result does
  * not expire.
  *
- * If <b>exit_source_out</b> is non-null, we set it as follows.  If we the
- * address starts out as a non-exit address, and we remap it to an .exit
+ * If <b>exit_source_out</b> is non-null, we set it as follows.  If the
+ * address starts out as a non-.exit address, and we remap it to an .exit
  * address at any point, then set *<b>exit_source_out</b> to the
  * address_entry_source_t of the first such rule.  Set *<b>exit_source_out</b>
  * to ADDRMAPSRC_NONE if there is no such rewrite, or if the original address
@@ -423,7 +422,7 @@ addressmap_rewrite(char *address, size_t maxlen,
       goto done;
     }
 
-    /* Check wither the flags we were passed tell us not to use this
+    /* Check whether the flags we were passed tell us not to use this
      * mapping. */
     switch (ent->source) {
       case ADDRMAPSRC_DNS:
@@ -516,7 +515,7 @@ addressmap_rewrite_reverse(char *address, size_t maxlen, unsigned flags,
     else if (f == AF_INET6 && !(flags & AMR_FLAG_USE_IPV6_DNS))
       return 0;
     /* FFFF we should reverse-map virtual addresses even if we haven't
-     * enabled DNS cacheing. */
+     * enabled DNS caching. */
   }
 
   tor_asprintf(&s, "REVERSE[%s]", address);
@@ -577,7 +576,7 @@ void
 addressmap_register(const char *address, char *new_address, time_t expires,
                     addressmap_entry_source_t source,
                     const int wildcard_addr,
-                    const int wildcard_new_addr)
+                    const int wildcard_new_addr, uint64_t stream_id)
 {
   addressmap_entry_t *ent;
 
@@ -627,7 +626,8 @@ addressmap_register(const char *address, char *new_address, time_t expires,
   log_info(LD_CONFIG, "Addressmap: (re)mapped '%s' to '%s'",
            safe_str_client(address),
            safe_str_client(ent->new_address));
-  control_event_address_mapped(address, ent->new_address, expires, NULL, 1);
+  control_event_address_mapped(address, ent->new_address,
+                               expires, NULL, 1, stream_id);
 }
 
 /** An attempt to resolve <b>address</b> failed at some OR.
@@ -681,15 +681,19 @@ client_dns_set_addressmap_impl(entry_connection_t *for_conn,
                                int ttl)
 {
   char *extendedaddress=NULL, *extendedval=NULL;
-  (void)for_conn;
+  uint64_t stream_id = 0;
 
   tor_assert(address);
   tor_assert(name);
 
+  if (for_conn) {
+    stream_id = ENTRY_TO_CONN(for_conn)->global_identifier;
+  }
+
   if (ttl<0)
     ttl = DEFAULT_DNS_TTL;
   else
-    ttl = dns_clip_ttl(ttl);
+    ttl = clip_dns_ttl(ttl);
 
   if (exitname) {
     /* XXXX fails to ever get attempts to get an exit address of
@@ -706,7 +710,7 @@ client_dns_set_addressmap_impl(entry_connection_t *for_conn,
                  "%s", name);
   }
   addressmap_register(extendedaddress, extendedval,
-                      time(NULL) + ttl, ADDRMAPSRC_DNS, 0, 0);
+                      time(NULL) + ttl, ADDRMAPSRC_DNS, 0, 0, stream_id);
   tor_free(extendedaddress);
 }
 
@@ -768,9 +772,21 @@ client_dns_set_reverse_addressmap(entry_connection_t *for_conn,
   char *s = NULL;
   {
     tor_addr_t tmp_addr;
-    sa_family_t f = tor_addr_parse(&tmp_addr, address);
-    if ((f == AF_INET && ! for_conn->entry_cfg.cache_ipv4_answers) ||
-        (f == AF_INET6 && ! for_conn->entry_cfg.cache_ipv6_answers))
+    if (tor_addr_parse_PTR_name(&tmp_addr, address, AF_UNSPEC, true) <= 0)
+      return;
+    bool cacheable;
+    switch (tor_addr_family(&tmp_addr)) {
+      case AF_INET:
+        cacheable = for_conn->entry_cfg.cache_ipv4_answers;
+        break;
+      case AF_INET6:
+        cacheable = for_conn->entry_cfg.cache_ipv6_answers;
+        break;
+      default:
+        cacheable = false;
+        break;
+    }
+    if (! cacheable)
       return;
   }
   tor_asprintf(&s, "REVERSE[%s]", address);
@@ -903,7 +919,7 @@ get_random_virtual_addr(const virtual_addr_conf_t *conf, tor_addr_t *addr_out)
   }
 
   if (ipv6)
-    tor_addr_from_ipv6_bytes(addr_out, (char*) bytes);
+    tor_addr_from_ipv6_bytes(addr_out, bytes);
   else
     tor_addr_from_ipv4n(addr_out, get_uint32(bytes));
 
@@ -995,6 +1011,8 @@ addressmap_get_virtual_address(int type)
 const char *
 addressmap_register_virtual_address(int type, char *new_address)
 {
+  char *new_mapping = NULL;
+
   char **addrp;
   virtaddress_entry_t *vent;
   int vent_needs_to_be_added = 0;
@@ -1034,17 +1052,21 @@ addressmap_register_virtual_address(int type, char *new_address)
     }
   }
 
-  tor_free(*addrp);
-  *addrp = addressmap_get_virtual_address(type);
-  if (!*addrp) {
-    tor_free(vent);
+  new_mapping = addressmap_get_virtual_address(type);
+  if (! new_mapping) {
+    if (vent_needs_to_be_added)
+      tor_free(vent);
     tor_free(new_address);
     return NULL;
   }
+
+  tor_free(*addrp);
+  *addrp = new_mapping;
+
   log_info(LD_APP, "Registering map from %s to %s", *addrp, new_address);
   if (vent_needs_to_be_added)
     strmap_set(virtaddress_reversemap, new_address, vent);
-  addressmap_register(*addrp, new_address, 2, ADDRMAPSRC_AUTOMAP, 0, 0);
+  addressmap_register(*addrp, new_address, 2, ADDRMAPSRC_AUTOMAP, 0, 0, 0);
 
   /* FFFF register corresponding reverse mapping. */
 
@@ -1128,8 +1150,8 @@ addressmap_get_mappings(smartlist_t *sl, time_t min_expires,
      val = val_;
      if (val->expires >= min_expires && val->expires <= max_expires) {
        if (!sl) {
-         iter = strmap_iter_next_rmv(addressmap,iter);
          addressmap_ent_remove(key, val);
+         iter = strmap_iter_next_rmv(addressmap,iter);
          continue;
        } else if (val->new_address) {
          const char *src_wc = val->src_wildcard ? "*." : "";

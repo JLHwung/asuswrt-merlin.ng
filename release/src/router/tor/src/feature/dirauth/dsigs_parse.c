@@ -1,7 +1,7 @@
 /* Copyright (c) 2001 Matej Pfajfar.
  * Copyright (c) 2001-2004, Roger Dingledine.
  * Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson.
- * Copyright (c) 2007-2019, The Tor Project, Inc. */
+ * Copyright (c) 2007-2021, The Tor Project, Inc. */
 /* See LICENSE for licensing information */
 
 /**
@@ -105,7 +105,7 @@ networkstatus_parse_detached_signatures(const char *s, const char *eos)
       hexdigest = tok->args[0];
     } else if (tok->tp == K_ADDITIONAL_DIGEST) {
       int a = crypto_digest_algorithm_parse_name(tok->args[1]);
-      if (a<0) {
+      if (a < 0 || a >= N_COMMON_DIGEST_ALGORITHMS) {
         log_warn(LD_DIR, "Unrecognized algorithm name %s", tok->args[0]);
         continue;
       }
@@ -127,7 +127,7 @@ networkstatus_parse_detached_signatures(const char *s, const char *eos)
     }
     digests = detached_get_digests(sigs, flavor);
     tor_assert(digests);
-    if (!tor_mem_is_zero(digests->d[alg], digest_length)) {
+    if (!fast_mem_is_zero(digests->d[alg], digest_length)) {
       log_warn(LD_DIR, "Multiple digests for %s with %s on detached "
                "signatures document", flavor, algname);
       continue;
@@ -190,7 +190,7 @@ networkstatus_parse_detached_signatures(const char *s, const char *eos)
 
     {
       int a = crypto_digest_algorithm_parse_name(algname);
-      if (a<0) {
+      if (a < 0 || a >= N_COMMON_DIGEST_ALGORITHMS) {
         log_warn(LD_DIR, "Unrecognized algorithm name %s", algname);
         continue;
       }
