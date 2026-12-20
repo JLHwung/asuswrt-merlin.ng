@@ -74,7 +74,10 @@ void avahi_interface_address_update_rrs(AvahiInterfaceAddress *a, int remove_rrs
             avahi_log_info("Registering new address record for %s on %s.%s.", t, a->interface->hardware->name, p == AVAHI_PROTO_UNSPEC ? "*" : avahi_proto_to_string(p));
 
             if (avahi_server_add_address(m->server, a->entry_group, a->interface->hardware->index, p, 0, NULL, &a->address) < 0) {
-                avahi_log_warn(__FILE__": avahi_server_add_address() failed: %s", avahi_strerror(m->server->error));
+                if (!m->server->config.disable_publishing || m->server->error != AVAHI_ERR_NOT_PERMITTED) {
+                    /* suppress warning if disable_publishing set as this is expected state */
+                    avahi_log_warn(__FILE__": avahi_server_add_address() failed: %s", avahi_strerror(m->server->error));
+                }
                 avahi_s_entry_group_free(a->entry_group);
                 a->entry_group = NULL;
                 return;
@@ -788,7 +791,10 @@ int avahi_interface_address_on_link(AvahiInterface *i, const AvahiAddress *a) {
         if (a->proto == AVAHI_PROTO_INET) {
             uint32_t m;
 
-            m = ~(((uint32_t) -1) >> ia->prefix_len);
+            if (ia->prefix_len > 32)
+                continue;
+
+            m = ia->prefix_len == 0 ? 0 : UINT32_MAX << (32 - ia->prefix_len);
 
             if ((ntohl(a->data.ipv4.address) & m) == (ntohl(ia->address.data.ipv4.address) & m))
                 return 1;
@@ -802,9 +808,6 @@ int avahi_interface_address_on_link(AvahiInterface *i, const AvahiAddress *a) {
             for (j = 0; j < 16; j++) {
                 uint8_t m;
 
-                if (pl == 0)
-                    return 1;
-
                 if (pl >= 8) {
                     m = 0xFF;
                     pl -= 8;
@@ -815,6 +818,9 @@ int avahi_interface_address_on_link(AvahiInterface *i, const AvahiAddress *a) {
 
                 if ((a->data.ipv6.address[j] & m) != (ia->address.data.ipv6.address[j] & m))
                     break;
+
+                if (pl == 0)
+                    return 1;
             }
         }
     }

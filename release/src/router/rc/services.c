@@ -5301,7 +5301,7 @@ int generate_mdns_config(void)
 
 	/* Set [wide-area] configuration */
 	fprintf(fp, "\n[wide-area]\n");
-	fprintf(fp, "enable-wide-area=yes\n");
+	fprintf(fp, "enable-wide-area=no\n");
 
 	/* Set [rlimits] configuration */
 	fprintf(fp, "\n[rlimits]\n");

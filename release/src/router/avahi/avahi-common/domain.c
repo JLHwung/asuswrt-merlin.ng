@@ -73,12 +73,12 @@ char *avahi_unescape_label(const char **name, char *dest, size_t size) {
                 /* Escaped backslash or dot */
                 *(d++) = *((*name) ++);
                 i++;
-            } else if (isdigit(**name)) {
+            } else if (isdigit((unsigned char)**name)) {
                 int n;
 
                 /* Escaped literal ASCII character */
 
-                if (!isdigit(*(*name+1)) || !isdigit(*(*name+2)))
+                if (!isdigit((unsigned char)*(*name+1)) || !isdigit((unsigned char)*(*name+2)))
                     return NULL;
 
                 n = ((uint8_t) (**name - '0') * 100) + ((uint8_t) (*(*name+1) - '0') * 10) + ((uint8_t) (*(*name +2) - '0'));
@@ -201,7 +201,7 @@ char *avahi_normalize_name(const char *s, char *ret_s, size_t size) {
         }
 
         if (!empty) {
-            if (size < 1)
+            if (size < 2)
                 return NULL;
 
             *(r++) = '.';
@@ -210,7 +210,8 @@ char *avahi_normalize_name(const char *s, char *ret_s, size_t size) {
         } else
             empty = 0;
 
-        avahi_escape_label(label, strlen(label), &r, &size);
+        if (!(avahi_escape_label(label, strlen(label), &r, &size)))
+            return NULL;
     }
 
     return ret_s;
@@ -368,9 +369,13 @@ int avahi_is_valid_service_subtype(const char *t) {
 
 int avahi_is_valid_domain_name(const char *t) {
     int is_first = 1;
+    char normalized[AVAHI_DOMAIN_NAME_MAX];
     assert(t);
 
     if (strlen(t) >= AVAHI_DOMAIN_NAME_MAX)
+        return 0;
+
+    if (!(avahi_normalize_name(t, normalized, sizeof(normalized))))
         return 0;
 
     do {
@@ -431,7 +436,7 @@ unsigned avahi_domain_hash(const char *s) {
         assert(r);
 
         for (p = c; *p; p++)
-            hash = 31 * hash + tolower(*p);
+            hash = 31 * hash + tolower((unsigned char)*p);
     }
 
     return hash;
@@ -441,6 +446,7 @@ int avahi_service_name_join(char *p, size_t size, const char *name, const char *
     char escaped_name[AVAHI_LABEL_MAX*4];
     char normalized_type[AVAHI_DOMAIN_NAME_MAX];
     char normalized_domain[AVAHI_DOMAIN_NAME_MAX];
+    int n;
 
     assert(p);
 
@@ -472,7 +478,9 @@ int avahi_service_name_join(char *p, size_t size, const char *name, const char *
 
     /* Concatenation */
 
-    snprintf(p, size, "%s%s%s.%s", name ? escaped_name : "", name ? "." : "", normalized_type, normalized_domain);
+    n = snprintf(p, size, "%s%s%s.%s", name ? escaped_name : "", name ? "." : "", normalized_type, normalized_domain);
+    if (n < 0 || (size_t) n >= size)
+        return AVAHI_ERR_FAILURE;
 
     return AVAHI_OK;
 }
@@ -500,12 +508,17 @@ int avahi_service_name_split(const char *p, char *name, size_t name_size, char *
         DOMAIN
     } state;
     int type_empty = 1, domain_empty = 1;
+    char *oname, *otype, *odomain;
 
     assert(p);
     assert(type);
     assert(type_size > 0);
     assert(domain);
     assert(domain_size > 0);
+
+    oname = name;
+    otype = type;
+    odomain = domain;
 
     if (name) {
         assert(name_size > 0);
@@ -568,6 +581,15 @@ int avahi_service_name_split(const char *p, char *name, size_t name_size, char *
                 break;
         }
     }
+
+    if ((oname && !avahi_is_valid_service_name(oname)))
+        return AVAHI_ERR_INVALID_SERVICE_NAME;
+
+    if (!avahi_is_valid_service_type_generic(otype))
+        return AVAHI_ERR_INVALID_SERVICE_TYPE;
+
+    if (!avahi_is_valid_domain_name(odomain))
+        return AVAHI_ERR_INVALID_DOMAIN_NAME;
 
     return 0;
 }
