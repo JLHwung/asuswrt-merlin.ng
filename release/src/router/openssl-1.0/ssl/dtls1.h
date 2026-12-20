@@ -251,6 +251,7 @@ typedef struct dtls1_state_st {
 typedef struct dtls1_record_data_st {
     unsigned char *packet;
     unsigned int packet_length;
+    /* Unused, kept for ABI compatibility. See dtls1_buffer_record() */
     SSL3_BUFFER rbuf;
     SSL3_RECORD rrec;
 #  ifndef OPENSSL_NO_SCTP

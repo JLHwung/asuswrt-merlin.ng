@@ -727,6 +727,9 @@ static int dh_cms_set_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *ri)
     if (!CMS_RecipientInfo_kari_get0_alg(ri, &alg, &ukm))
         goto err;
 
+    if (alg == NULL || alg->parameter == NULL)
+        goto err;
+
     /*
      * For DH we only have one OID permissible. If ever any more get defined
      * we will need something cleverer.

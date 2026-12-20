@@ -259,6 +259,15 @@ int EC_KEY_generate_key(EC_KEY *eckey)
     if (!EC_GROUP_get_order(eckey->group, order, ctx))
         goto err;
 
+    /*
+     * A group order of 1 leaves no valid (non-zero) private key, and the
+     * loop below would never end (CVE-2026-107496).
+     */
+    if (BN_cmp(order, BN_value_one()) <= 0) {
+        ECerr(EC_F_EC_KEY_GENERATE_KEY, EC_R_INVALID_GROUP_ORDER);
+        goto err;
+    }
+
     do
         if (!BN_rand_range(priv_key, order))
             goto err;

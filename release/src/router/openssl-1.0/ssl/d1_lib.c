@@ -174,8 +174,8 @@ static void dtls1_clear_queues(SSL *s)
 
     while ((item = pqueue_pop(s->d1->unprocessed_rcds.q)) != NULL) {
         rdata = (DTLS1_RECORD_DATA *)item->data;
-        if (rdata->rbuf.buf) {
-            OPENSSL_free(rdata->rbuf.buf);
+        if (rdata->packet) {
+            OPENSSL_free(rdata->packet);
         }
         OPENSSL_free(item->data);
         pitem_free(item);
@@ -183,8 +183,8 @@ static void dtls1_clear_queues(SSL *s)
 
     while ((item = pqueue_pop(s->d1->processed_rcds.q)) != NULL) {
         rdata = (DTLS1_RECORD_DATA *)item->data;
-        if (rdata->rbuf.buf) {
-            OPENSSL_free(rdata->rbuf.buf);
+        if (rdata->packet) {
+            OPENSSL_free(rdata->packet);
         }
         OPENSSL_free(item->data);
         pitem_free(item);
@@ -192,8 +192,8 @@ static void dtls1_clear_queues(SSL *s)
 
     while ((item = pqueue_pop(s->d1->buffered_app_data.q)) != NULL) {
         rdata = (DTLS1_RECORD_DATA *)item->data;
-        if (rdata->rbuf.buf) {
-            OPENSSL_free(rdata->rbuf.buf);
+        if (rdata->packet) {
+            OPENSSL_free(rdata->packet);
         }
         OPENSSL_free(item->data);
         pitem_free(item);
@@ -523,6 +523,19 @@ int dtls1_handle_timeout(SSL *s)
 #endif
 
     dtls1_start_timer(s);
+
+    /*
+     * If a write is still parked mid-flight (e.g. suspended on WANT_WRITE),
+     * there is nothing valid to retransmit yet. Retransmitting anyway would
+     * reconstruct an already-sent message from the retransmit queue into
+     * s->init_buf/s->init_off/s->init_num/s->d1->w_msg_hdr - the same fields
+     * the parked write is still using - corrupting that write's state out
+     * from under it. Leave it alone and let the next handshake call resume
+     * the parked write normally instead.
+     */
+    if (s->init_num != 0 || s->rwstate == SSL_WRITING)
+        return 0;
+
     return dtls1_retransmit_buffered_messages(s);
 }
 
