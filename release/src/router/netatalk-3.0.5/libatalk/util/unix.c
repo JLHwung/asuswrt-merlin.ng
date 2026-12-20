@@ -152,21 +152,31 @@ static uid_t saved_uid = -1;
 /*
  * seteuid(0) and back, if either fails and panic != 0 we PANIC
  */
+/* CVE-2026-44059: track nesting, only the outermost become_root() elevates
+ * and only the matching unbecome_root() drops privileges again */
+static int root_nesting = 0;
+
 void become_root(void)
 {
     if (getuid() == 0) {
-        saved_uid = geteuid();
-        if (seteuid(0) != 0)
-            AFP_PANIC("Can't seteuid(0)");
+        if (root_nesting++ == 0) {
+            saved_uid = geteuid();
+            if (seteuid(0) != 0)
+                AFP_PANIC("Can't seteuid(0)");
+        }
     }
 }
 
 void unbecome_root(void)
 {
     if (getuid() == 0) {
-        if (saved_uid == -1 || seteuid(saved_uid) < 0)
-            AFP_PANIC("Can't seteuid back");
-        saved_uid = -1;
+        if (root_nesting <= 0)
+            AFP_PANIC("unbecome_root: nesting underflow");
+        if (--root_nesting == 0) {
+            if (saved_uid == -1 || seteuid(saved_uid) < 0)
+                AFP_PANIC("Can't seteuid back");
+            saved_uid = -1;
+        }
     }
 }
 
@@ -521,7 +531,7 @@ int set_groups(AFPObj *obj, struct passwd *pwd)
     if (obj->groups)
         free(obj->groups);
     if (NULL == (obj->groups = calloc(obj->ngroups, sizeof(gid_t))) ) {
-        LOG(log_error, logtype_afpd, "login: %s calloc: %d", obj->ngroups);
+        LOG(log_error, logtype_afpd, "login: calloc(%d) failed", obj->ngroups);
         return -1;
     }
 

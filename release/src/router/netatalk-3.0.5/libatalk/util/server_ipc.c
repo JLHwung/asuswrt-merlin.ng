@@ -45,7 +45,8 @@ typedef struct ipc_header {
 static char *ipc_cmd_str[] = { "IPC_DISCOLDSESSION",
                                "IPC_GETSESSION",
                                "IPC_STATE",
-                               "IPC_VOLUMES"};
+                               "IPC_VOLUMES",
+                               "IPC_SESSIONTOKEN"};
 
 /*
  * Pass afp_socket to old disconnected session if one has a matching token (token = pid)
@@ -53,19 +54,26 @@ static char *ipc_cmd_str[] = { "IPC_DISCOLDSESSION",
  */
 static int ipc_kill_token(struct ipc_header *ipc, server_child_t *children)
 {
-    pid_t pid;
-
-    if (ipc->len != sizeof(pid_t)) {
+    if (ipc->len == 0 || ipc->msg == NULL) {
         return -1;
     }
-    /* assume signals SA_RESTART set */
-    memcpy (&pid, ipc->msg, sizeof(pid_t));
 
     return server_child_transfer_session(children,
-                                         pid,
+                                         ipc->msg,
+                                         ipc->len,
                                          ipc->uid,
                                          ipc->afp_socket,
                                          ipc->DSI_requestID);
+}
+
+static int ipc_session_token(struct ipc_header *ipc, server_child_t *children)
+{
+    if (ipc->len == 0 || ipc->msg == NULL) {
+        return -1;
+    }
+
+    server_child_set_token(children, ipc->child_pid, ipc->msg, ipc->len);
+    return 0;
 }
 
 /* ----------------- */
@@ -188,6 +196,10 @@ int ipc_server_read(server_child_t *children, int fd)
 
     memcpy(&ipc.command, p, sizeof(ipc.command));
     p += sizeof(ipc.command);
+    if (ipc.command >= sizeof(ipc_cmd_str) / sizeof(ipc_cmd_str[0])) {
+        LOG(log_info, logtype_afpd, "ipc_read: unknown command: %d", ipc.command);
+        return -1;
+    }
 
     memcpy(&ipc.child_pid, p, sizeof(ipc.child_pid));
     p += sizeof(ipc.child_pid);
@@ -250,6 +262,11 @@ int ipc_server_read(server_child_t *children, int fd)
 
     case IPC_VOLUMES:
         if (ipc_set_volumes(&ipc, children) != 0)
+            return -1;
+        break;
+
+    case IPC_SESSIONTOKEN:
+        if (ipc_session_token(&ipc, children) != 0)
             return -1;
         break;
 

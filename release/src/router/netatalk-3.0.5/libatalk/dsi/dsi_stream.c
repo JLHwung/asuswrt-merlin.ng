@@ -68,12 +68,17 @@ static int dsi_peek(DSI *dsi)
 
     LOG(log_debug, logtype_dsi, "dsi_peek");
 
-    maxfd = dsi->socket + 1;
-
     while (1) {
-        if (dsi->socket == -1)
+        if (dsi->socket < 0)
             /* eg dsi_disconnect() might have disconnected us */
             return -1;
+        /* CVE-2026-143955: FD_SET() on a descriptor >= FD_SETSIZE writes
+         * outside the fd_set */
+        if (dsi->socket >= FD_SETSIZE) {
+            errno = EINVAL;
+            return -1;
+        }
+        maxfd = dsi->socket + 1;
         FD_ZERO(&readfds);
         FD_ZERO(&writefds);
 
@@ -598,6 +603,7 @@ int dsi_stream_send(DSI *dsi, void *buf, size_t length)
 int dsi_stream_receive(DSI *dsi)
 {
   char block[DSI_BLOCKSIZ];
+  uint32_t dsi_len;
 
   LOG(log_maxdebug, logtype_dsi, "dsi_stream_receive: START");
 
@@ -619,9 +625,29 @@ int dsi_stream_receive(DSI *dsi)
   memcpy(&dsi->header.dsi_len, block + 8, sizeof(dsi->header.dsi_len));
   memcpy(&dsi->header.dsi_reserved, block + 12, sizeof(dsi->header.dsi_reserved));
   dsi->clientID = ntohs(dsi->header.dsi_requestID);
-  
-  /* make sure we don't over-write our buffers. */
-  dsi->cmdlen = MIN(ntohl(dsi->header.dsi_len), dsi->server_quantum);
+  dsi_len = ntohl(dsi->header.dsi_len);
+
+  /* CVE-2026-62320: reject frames larger than the server quantum instead of
+   * truncating them, the unread rest would be parsed as the next DSI frame. */
+  if (dsi_len > dsi->server_quantum) {
+    LOG(log_error, logtype_dsi,
+        "dsi_stream_receive: request payload too large: %u > %u",
+        (unsigned int)dsi_len, (unsigned int)dsi->server_quantum);
+    return 0;
+  }
+
+  /* CVE-2021-31439, CVE-2026-62319: the DSIWrite data offset must lie
+   * inside the frame. */
+  if (dsi->header.dsi_command == DSIFUNC_WRITE
+      && ntohl(dsi->header.dsi_data.dsi_doff) > dsi_len) {
+    LOG(log_error, logtype_dsi,
+        "dsi_stream_receive: write data offset exceeds payload length: %u > %u",
+        (unsigned int)ntohl(dsi->header.dsi_data.dsi_doff), (unsigned int)dsi_len);
+    return 0;
+  }
+
+  /* the whole frame, including DSIWrite data, fits into dsi->commands */
+  dsi->cmdlen = dsi_len;
   if (dsi_stream_read(dsi, dsi->commands, dsi->cmdlen) != dsi->cmdlen) 
     return 0;
 

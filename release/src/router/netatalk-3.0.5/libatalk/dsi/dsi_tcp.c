@@ -215,8 +215,14 @@ static pid_t dsi_tcp_open(DSI *dsi)
                sizeof(dsi->header.dsi_reserved));
         dsi->clientID = ntohs(dsi->header.dsi_requestID);
 
-        /* make sure we don't over-write our buffers. */
-        dsi->cmdlen = min(ntohl(dsi->header.dsi_len), dsi->server_quantum);
+        /* CVE-2026-62320: reject an oversized first frame instead of
+         * truncating it, the unread rest would be parsed as the next frame. */
+        if (ntohl(dsi->header.dsi_len) > dsi->server_quantum) {
+            LOG(log_error, logtype_dsi, "dsi_tcp_open: request payload too large: %u > %u",
+                (unsigned int)ntohl(dsi->header.dsi_len), (unsigned int)dsi->server_quantum);
+            exit(EXITERR_CLNT);
+        }
+        dsi->cmdlen = ntohl(dsi->header.dsi_len);
 
         stored = 0;
         while (stored < dsi->cmdlen) {

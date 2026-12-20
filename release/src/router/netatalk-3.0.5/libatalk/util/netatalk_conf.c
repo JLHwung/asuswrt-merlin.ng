@@ -338,9 +338,12 @@ static char *volxlate(const AFPObj *obj,
         } else if (IS_VAR(p, "$c")) {
             if (IS_AFP_SESSION(obj)) {
                 DSI *dsi = obj->dsi;
-                len = sprintf(dest, "%s:%u",
-                              getip_string((struct sockaddr *)&dsi->client),
-                              getip_port((struct sockaddr *)&dsi->client));
+                /* CVE-2026-44069: bound by the remaining space */
+                len = snprintf(dest, destlen, "%s:%u",
+                               getip_string((struct sockaddr *)&dsi->client),
+                               getip_port((struct sockaddr *)&dsi->client));
+                if (len < 0 || (size_t)len >= destlen)
+                    break;
                 dest += len;
                 destlen -= len;
             }
@@ -573,7 +576,7 @@ static struct vol *creatvol(AFPObj *obj,
     EC_INIT;
     struct vol  *volume = NULL;
     int         i, suffixlen, vlen, tmpvlen, u8mvlen, macvlen;
-    char        tmpname[AFPVOL_U8MNAMELEN+1];
+    char        tmpname[AFPVOL_U8MNAMELEN+2]; /* convert_charset() needs dest_len + 2 */
     char        path[MAXPATHLEN + 1];
     ucs2_t      u8mtmpname[(AFPVOL_U8MNAMELEN+1)*2], mactmpname[(AFPVOL_MACNAMELEN+1)*2];
     char        suffix[6]; /* max is #FFFF */
@@ -1795,7 +1798,32 @@ int afp_config_parse(AFPObj *AFPObj, char *processname)
     options->tickleval      = atalk_iniparser_getint   (config, INISEC_GLOBAL, "tickleval",      30);
     options->timeout        = atalk_iniparser_getint   (config, INISEC_GLOBAL, "timeout",        4);
     options->dsireadbuf     = atalk_iniparser_getint   (config, INISEC_GLOBAL, "dsireadbuf",     12);
-    options->server_quantum = atalk_iniparser_getint   (config, INISEC_GLOBAL, "server quantum", DSI_SERVQUANT_DEF);
+    /* CVE-2026-49390: the value sizes the DSI receive buffers, accept only
+     * the documented range [DSI_SERVQUANT_MIN, DSI_SERVQUANT_MAX] */
+    {
+        const char *sq = atalk_iniparser_getstring(config, INISEC_GLOBAL, "server quantum", NULL);
+        char *sqend = NULL;
+        unsigned long long sqval;
+
+        options->server_quantum = DSI_SERVQUANT_DEF;
+        if (sq) {
+            while (isspace((unsigned char)*sq))
+                sq++;
+            errno = 0;
+            sqval = (*sq == '-') ? 0 : strtoull(sq, &sqend, 0);
+            while (sqend && isspace((unsigned char)*sqend))
+                sqend++;
+            if (*sq == '\0' || *sq == '-' || errno == ERANGE || sqend == NULL || *sqend != '\0'
+                || sqval < DSI_SERVQUANT_MIN || sqval > DSI_SERVQUANT_MAX) {
+                LOG(log_warning, logtype_afpd,
+                    "Config: server quantum value '%s' out of valid range [%lu, %lu], using default %lu",
+                    sq, (unsigned long)DSI_SERVQUANT_MIN, (unsigned long)DSI_SERVQUANT_MAX,
+                    (unsigned long)DSI_SERVQUANT_DEF);
+            } else {
+                options->server_quantum = (uint32_t)sqval;
+            }
+        }
+    }
     options->volnamelen     = atalk_iniparser_getint   (config, INISEC_GLOBAL, "volnamelen",     80);
     options->dircachesize   = atalk_iniparser_getint   (config, INISEC_GLOBAL, "dircachesize",   DEFAULT_MAX_DIRCACHE_SIZE);
     options->tcp_sndbuf     = atalk_iniparser_getint   (config, INISEC_GLOBAL, "tcpsndbuf",      0);
@@ -1937,6 +1965,14 @@ int afp_config_parse(AFPObj *AFPObj, char *processname)
         options->disconnected = options->sleep = 4;
     if (options->dsireadbuf < 6)
         options->dsireadbuf = 6;
+    /* CVE-2026-49390: dsi_init_buffer() allocates dsireadbuf * server quantum
+     * bytes, which must not wrap on 32-bit targets */
+    if ((size_t)options->dsireadbuf > SIZE_MAX / options->server_quantum) {
+        LOG(log_warning, logtype_afpd, "Config: dsireadbuf %d * server quantum %lu too large, using defaults",
+            options->dsireadbuf, (unsigned long)options->server_quantum);
+        options->dsireadbuf = 12;
+        options->server_quantum = DSI_SERVQUANT_DEF;
+    }
     if (options->volnamelen < 8)
         options->volnamelen = 8; /* max mangled volname "???#FFFF" */
     if (options->volnamelen > 255)

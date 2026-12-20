@@ -495,14 +495,24 @@ int delete_vetoed_files(struct vol *vol, const char *upath, bool in_vetodir)
         return -1;
 
     EC_NEG1( pwd = open(".", O_RDONLY));
-    EC_ZERO( chdir(upath) );
+    {
+        /* CVE-2026-142086: do not follow a symlink that replaced the directory */
+        int dirfd_nofollow;
+        EC_NEG1( dirfd_nofollow = open(upath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) );
+        if (fchdir(dirfd_nofollow) != 0) {
+            close(dirfd_nofollow);
+            EC_FAIL;
+        }
+        close(dirfd_nofollow);
+    }
     EC_NULL( dp = opendir(".") );
 
     while ((de = readdir(dp))) {
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
             continue;
 
-        if (stat(de->d_name, &sb) != 0) {
+        /* CVE-2026-142086: classify symlinks as leaves, never recurse through them */
+        if (lstat(de->d_name, &sb) != 0) {
             LOG(log_error, logtype_afpd, "delete_vetoed_files(\"%s/%s\"): %s",
                 upath, de->d_name, strerror(errno));
                 EC_EXIT_STATUS(AFPERR_DIRNEMPT);

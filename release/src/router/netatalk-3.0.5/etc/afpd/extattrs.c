@@ -167,7 +167,7 @@ int afp_listextattr(AFPObj *obj _U_, char *ibuf, size_t ibuflen _U_, char *rbuf,
         } else {
             FinderInfo = ad_entry(adp, ADEID_FINDERI);
             /* Check if FinderInfo equals default and empty FinderInfo*/
-            if (memcmp(FinderInfo, emptyFinderInfo, 32) != 0) {
+            if (FinderInfo && memcmp(FinderInfo, emptyFinderInfo, 32) != 0) {
                 /* FinderInfo contains some non 0 bytes -> include "com.apple.FinderInfo" */
                 strcpy(attrnamebuf, ea_finderinfo);
                 attrbuflen += strlen(ea_finderinfo) + 1;

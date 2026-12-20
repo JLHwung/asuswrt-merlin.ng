@@ -151,6 +151,7 @@ static int ad_rebuild_adouble_header_osx(struct adouble *ad, char *adbuf)
     uint32_t       temp;
     uint16_t       nent;
     char           *buf;
+    char           *ade = NULL;
 
     LOG(log_debug, logtype_ad, "ad_rebuild_adouble_header_osx");
 
@@ -184,7 +185,12 @@ static int ad_rebuild_adouble_header_osx(struct adouble *ad, char *adbuf)
     memcpy(buf, &temp, sizeof( temp ));
     buf += sizeof( temp );
 
-    memcpy(adbuf + ADEDOFF_FINDERI_OSX, ad_entry(ad, ADEID_FINDERI), ADEDLEN_FINDERI);
+    ade = ad_entry(ad, ADEID_FINDERI);
+    if (ade != NULL) {
+        memcpy(adbuf + ADEDOFF_FINDERI_OSX, ade, ADEDLEN_FINDERI);
+    } else {
+        LOG(log_debug, logtype_ad, "ad_rebuild_adouble_header_osx(%s): invalid FinderInfo", ad->ad_name);
+    }
 
     /* rfork */
     temp = htonl( EID_DISK(ADEID_RFORK) );
@@ -211,8 +217,16 @@ int ad_copy_header(struct adouble *add, struct adouble *ads)
 {
     uint32_t       eid;
     uint32_t       len;
+    char *src = NULL;
+    char *dst = NULL;
 
+    if (add->valid_data_len == 0) {
+        LOG(log_error, logtype_ad, "ad_copy_header(%s): dst invalid valid_data_len", add->ad_name);
+        return -1;
+    }
     for ( eid = 0; eid < ADEID_MAX; eid++ ) {
+        src = dst = NULL;
+
         if ( ads->ad_eid[ eid ].ade_off == 0 || add->ad_eid[ eid ].ade_off == 0 )
             continue;
 
@@ -228,18 +242,33 @@ int ad_copy_header(struct adouble *add, struct adouble *ads)
         case ADEID_PRIVID:
             continue;
         default:
+            if ((src = ad_entry(ads, eid)) == NULL) {
+                LOG(log_debug, logtype_ad, "ad_copy_header(%s): invalid src eid[%d]", ads->ad_name, eid);
+                continue;
+            }
+            if ((dst = ad_entry(add, eid)) == NULL) {
+                LOG(log_debug, logtype_ad, "ad_copy_header(%s): invalid dst eid[%d]", add->ad_name, eid);
+                continue;
+            }
             ad_setentrylen( add, eid, len );
-            memcpy( ad_entry( add, eid ), ad_entry( ads, eid ), len );
+            memcpy( dst, src, len );
         }
     }
     add->ad_rlen = ads->ad_rlen;
 
     if (((ads->ad_vers == AD_VERSION2) && (add->ad_vers == AD_VERSION_EA))
         || ((ads->ad_vers == AD_VERSION_EA) && (add->ad_vers == AD_VERSION2))) {
+        src = dst = NULL;
         cnid_t id;
-        memcpy(&id, ad_entry(add, ADEID_PRIVID), sizeof(cnid_t));
-        id = htonl(id);
-        memcpy(ad_entry(add, ADEID_PRIVID), &id, sizeof(cnid_t));
+
+        dst = ad_entry(add, ADEID_PRIVID);
+        if (dst != NULL) {
+            memcpy(&id, dst, sizeof(cnid_t));
+            id = htonl(id);
+            memcpy(dst, &id, sizeof(cnid_t));
+        } else {
+            LOG(log_debug, logtype_ad, "ad_copy_header(%s): invalid PRIVID", add->ad_name);
+        }
     }
     return 0;
 }
@@ -249,6 +278,7 @@ static int ad_flush_hf(struct adouble *ad)
     EC_INIT;
     int len;
     int cwd = -1;
+    int dirfd = -1;
 
     LOG(log_debug, logtype_ad, "ad_flush_hf(%s)", adflags2logstr(ad->ad_adflags));
 
@@ -289,8 +319,12 @@ static int ad_flush_hf(struct adouble *ad)
                 if (ad->ad_adflags & ADFLAGS_DIR) {
                     EC_NEG1_LOG( cwd = open(".", O_RDONLY) );
                     EC_NEG1_LOG( fchdir(ad_data_fileno(ad)) );
-                    EC_ZERO_LOGSTR( sys_lsetxattr(".", AD_EA_META, ad->ad_data, AD_DATASZ_EA, 0),
-                                    "sys_lsetxattr(\"%s\"): %s", fullpathname(".") ,strerror(errno));
+                    /* CVE-2026-7837: set the EA on an fd, not on a path */
+                    EC_NEG1_LOG( dirfd = open(".", O_RDONLY | O_DIRECTORY) );
+                    EC_ZERO_LOGSTR( sys_fsetxattr(dirfd, AD_EA_META, ad->ad_data, AD_DATASZ_EA, 0),
+                                    "sys_fsetxattr(\"%s\"): %s", fullpathname(".") ,strerror(errno));
+                    close(dirfd);
+                    dirfd = -1;
                     EC_NEG1_LOG( fchdir(cwd) );
                     EC_NEG1_LOG( close(cwd) );
                     cwd = -1;
@@ -306,6 +340,8 @@ static int ad_flush_hf(struct adouble *ad)
     }
 
 EC_CLEANUP:
+    if (dirfd != -1)
+        close(dirfd);
     if (cwd != -1) {
         if (fchdir(cwd) != 0) {
             AFP_PANIC("ad_flush: cant fchdir");

@@ -217,7 +217,12 @@ static int delete_db(void)
 
     EC_ZERO( get_lock(LOCK_FREE, bdata(dbpath)) );
     EC_NEG1( cwd = open(".", O_RDONLY) );
-    chdir(cfrombstr(dbpath));
+    /* CVE-2026-44072: never run the rm in the wrong directory */
+    if (chdir(cfrombstr(dbpath)) < 0) {
+        LOG(log_error, logtype_cnid, "delete_db: could not chdir to \"%s\": %s",
+            bdata(dbpath), strerror(errno));
+        EC_FAIL;
+    }
     system("rm -f cnid2.db lock log.* __db.*");
 
     if ((db_locked = get_lock(LOCK_EXCL, bdata(dbpath))) != LOCK_EXCL) {

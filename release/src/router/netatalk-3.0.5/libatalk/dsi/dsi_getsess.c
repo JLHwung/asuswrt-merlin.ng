@@ -108,6 +108,12 @@ int dsi_getsession(DSI *dsi, server_child_t *serv_children, int tickleval, afp_c
       
       dsi_getstatus(dsi);
 
+      /* CVE-2026-143955 */
+      if (dsi->socket < 0 || dsi->socket >= FD_SETSIZE) {
+          free(dsi);
+          exit(0);
+      }
+
       FD_ZERO(&readfds);
       FD_SET(dsi->socket, &readfds);
       free(dsi);

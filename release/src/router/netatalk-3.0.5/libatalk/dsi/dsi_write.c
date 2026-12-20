@@ -26,23 +26,51 @@
 /* initialize relevant things for dsi_write. this returns the amount
  * of data in the data buffer. the interface has been reworked to allow
  * for arbitrary buffers. */
-size_t dsi_writeinit(DSI *dsi, void *buf, const size_t buflen _U_)
+size_t dsi_writeinit(DSI *dsi, void *buf, const size_t buflen)
 {
-  size_t len, header;
+  size_t len, header, avail;
 
   /* figure out how much data we have. do a couple checks for 0 
    * data */
-  header = ntohl(dsi->header.dsi_data.dsi_doff);
+
+  /* CVE-2026-45354: only DSIWrite frames carry write data. */
+  if (dsi->header.dsi_command == DSIFUNC_WRITE)
+      header = ntohl(dsi->header.dsi_data.dsi_doff);
+  else
+      header = 0;
+
+  /* bytes of this frame that dsi_stream_receive() put into dsi->commands */
+  avail = MIN(ntohl(dsi->header.dsi_len), dsi->server_quantum);
+
+  /* CVE-2021-31439, CVE-2026-44060: the data offset must lie inside the
+   * received frame, else the subtractions below underflow. */
+  if (header > avail) {
+      LOG(log_error, logtype_dsi, "dsi_writeinit: data offset %zu beyond frame length %zu",
+          header, avail);
+      dsi->datasize = 0;
+      return 0;
+  }
+
   dsi->datasize = header ? ntohl(dsi->header.dsi_len) - header : 0;
 
   if (dsi->datasize > 0) {
-      len = MIN(dsi->server_quantum - header, dsi->datasize);
-
-      /* write last part of command buffer into buf */
-      memmove(buf, dsi->commands + header, len);
+      len = MIN(avail - header, dsi->datasize);
 
       /* recalculate remaining data */
       dsi->datasize -= len;
+
+      /* CVE-2022-43634: never copy more than the caller's buffer holds
+       * (e.g. the 8 KB dsi->data for spurious commands). The excess was
+       * already read from the socket, so it is dropped, not left in the
+       * stream. */
+      if (len > buflen) {
+          LOG(log_error, logtype_dsi, "dsi_writeinit: %zu bytes of write data exceed buffer of %zu bytes",
+              len, buflen);
+          len = buflen;
+      }
+
+      /* write last part of command buffer into buf */
+      memmove(buf, dsi->commands + header, len);
   } else
     len = 0;
 

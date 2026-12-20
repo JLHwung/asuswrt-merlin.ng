@@ -70,7 +70,8 @@ static atalk_iconv_t conv_handles[MAX_CHARSETS][MAX_CHARSETS];
 static char* charset_names[MAX_CHARSETS];
 static struct charset_functions* charsets[MAX_CHARSETS];
 static char hexdig[] = "0123456789abcdef";
-#define hextoint( c )   ( isdigit( c ) ? c - '0' : c + 10 - 'a' )
+#define hextoint(c) (isdigit(c) ? (c) - '0' : tolower(c) + 10 - 'a')
+#define MAX_CONVERT_SIZE (1 << 20)
 
 
 /**
@@ -372,6 +373,12 @@ static size_t convert_string_allocate_internal(charset_t from, charset_t to,
 
     destlen = MAX(srclen, 512);
 convert:
+
+    if (destlen > MAX_CONVERT_SIZE) {
+        SAFE_FREE(ob);
+        return (size_t) -1;
+    }
+
     destlen = destlen * 2;
     outbuf = (char *)realloc(ob, destlen);
     if (!outbuf) {
@@ -833,6 +840,11 @@ static size_t pull_charset_flags (charset_t from_set, charset_t to_set, charset_
                     i_len--;
                 } else if (to_set == CH_UTF8_MAC || to_set == CH_MAC) {
                     /* convert to a '/' */
+                    if (o_len < 2) {
+                        errno = E2BIG;
+                        goto end;
+                    }
+
                     ucs2_t slash = 0x002f;
                     memcpy(outbuf, &slash, sizeof(ucs2_t));
                     outbuf += 2;
@@ -841,6 +853,11 @@ static size_t pull_charset_flags (charset_t from_set, charset_t to_set, charset_
                     i_len--;
                 } else {
                     /* keep as ':' */
+                    if (o_len < 2) {
+                        errno = E2BIG;
+                        goto end;
+                    }
+
                     ucs2_t ucs2 = 0x003a;
                     memcpy(outbuf, &ucs2, sizeof(ucs2_t));
                     outbuf += 2;
@@ -868,6 +885,11 @@ static size_t pull_charset_flags (charset_t from_set, charset_t to_set, charset_
                 } else if ((from_set == CH_UTF8_MAC || from_set == CH_MAC)
                            && (to_set != CH_UTF8_MAC  || to_set != CH_MAC)) {
                     /* convert to ':' */
+                    if (o_len < 2) {
+                        errno = E2BIG;
+                        goto end;
+                    }
+
                     ucs2_t ucs2 = 0x003a;
                     memcpy(outbuf, &ucs2, sizeof(ucs2_t));
                     outbuf += 2;
@@ -876,6 +898,11 @@ static size_t pull_charset_flags (charset_t from_set, charset_t to_set, charset_
                     i_len--;
                 } else {
                     /* keep as '/' */
+                    if (o_len < 2) {
+                        errno = E2BIG;
+                        goto end;
+                    }
+
                     ucs2_t ucs2 = 0x002f;
                     memcpy(outbuf, &ucs2, sizeof(ucs2_t));
                     outbuf += 2;
@@ -993,6 +1020,7 @@ size_t convert_charset ( charset_t from_set, charset_t to_set, charset_t cap_cha
     ucs2_t *u;
     ucs2_t buffer[MAXPATHLEN +2];
     ucs2_t buffer2[MAXPATHLEN +2];
+    size_t u_size;
 
     lazy_initialize_conv();
 
@@ -1022,8 +1050,15 @@ size_t convert_charset ( charset_t from_set, charset_t to_set, charset_t cap_cha
         i_len = o_len;
     }
     /* null terminate */
-    u[i_len] = 0;
-    u[i_len +1] = 0;
+    /* CVE-2026-44048: i_len counts bytes, u is ucs2_t: index as bytes and
+     * check the buffer actually in use */
+    u_size = (u == buffer2) ? sizeof(buffer2) : sizeof(buffer);
+    if (i_len > u_size - 2) {
+        errno = E2BIG;
+        return (size_t) -1;
+    }
+    ((char *)u)[i_len] = 0;
+    ((char *)u)[i_len + 1] = 0;
 
     /* Do case conversions */
     if (CHECK_FLAGS(flags, CONV_TOUPPER)) {

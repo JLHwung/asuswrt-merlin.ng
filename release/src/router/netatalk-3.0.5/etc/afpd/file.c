@@ -67,6 +67,71 @@ static const u_char old_ufinderi[] = {
 
 /* ---------------------- 
 */
+/* CVE-2026-44051: symlink targets taken from file contents must stay
+ * inside the volume */
+static int has_dotdot_component(const char *path)
+{
+    const char *p = path;
+
+    while (*p) {
+        size_t len;
+        const char *slash = strchr(p, '/');
+        len = slash ? (size_t)(slash - p) : strlen(p);
+
+        if (len == 2 && p[0] == '.' && p[1] == '.')
+            return 1;
+        if (!slash)
+            break;
+        p = slash + 1;
+    }
+    return 0;
+}
+
+static int path_is_inside_volume(const struct vol *vol, const char *path)
+{
+    size_t volpath_len = strlen(vol->v_path);
+
+    if (strncmp(path, vol->v_path, volpath_len) != 0)
+        return 0;
+    return path[volpath_len] == '\0' || path[volpath_len] == '/';
+}
+
+static int symlink_target_safe(const struct vol *vol,
+                               const char *link_path,
+                               const char *target)
+{
+    char target_path[MAXPATHLEN + 1];
+    char link_dir[MAXPATHLEN + 1];
+    char *slash;
+    char *resolved_target = NULL;
+    int safe = 0;
+
+    if (target[0] == '/' || has_dotdot_component(target))
+        return 0;
+
+    if (strlcpy(link_dir, link_path, sizeof(link_dir)) >= sizeof(link_dir))
+        return 0;
+
+    slash = strrchr(link_dir, '/');
+    if (slash == link_dir)
+        slash[1] = '\0';
+    else if (slash)
+        *slash = '\0';
+    else
+        strlcpy(link_dir, ".", sizeof(link_dir));
+
+    if (snprintf(target_path, sizeof(target_path), "%s/%s", link_dir, target)
+        >= (int)sizeof(target_path))
+        return 0;
+
+    resolved_target = realpath_safe(target_path);
+    if (resolved_target) {
+        safe = path_is_inside_volume(vol, resolved_target);
+        free(resolved_target);
+    }
+    return safe;
+}
+
 static int default_type(void *finder) 
 {
     if (!memcmp(finder, ufinderi, 8) || !memcmp(finder, old_ufinderi, 8))
@@ -294,6 +359,7 @@ int getmetadata(const AFPObj *obj,
 {
     char		*data, *l_nameoff = NULL, *upath;
     char                *utf_nameoff = NULL;
+    char		*ade = NULL;
     int			bit = 0;
     uint32_t		aint;
     cnid_t              id = 0;
@@ -494,8 +560,8 @@ int getmetadata(const AFPObj *obj,
                 data += sizeof( aint );
             }
             else {
-                if ( adp ) {
-                    memcpy(fdType, ad_entry( adp, ADEID_FINDERI ), 4 );
+                if ( adp && (ade = ad_entry(adp, ADEID_FINDERI)) != NULL) {
+                    memcpy(fdType, ade, 4);
 
                     if ( memcmp( fdType, "TEXT", 4 ) == 0 ) {
                         achar = '\x04';
@@ -574,8 +640,17 @@ int getmetadata(const AFPObj *obj,
                10.3 clients freak out. */
 
     	    aint = st->st_mode;
- 	    if (adp) {
-	        memcpy(fdType, ad_entry( adp, ADEID_FINDERI ), 4 );
+            /*
+             * ad_open() does not initialize adouble header
+             * for symlinks. Hence this should be skipped to
+             * avoid AFP_ASSERT here. Decision was made to
+             * not alter ad_open() behavior so that
+             * improper ops on symlink adoubles will be
+             * more visible (assert).
+             */
+            if (adp && (ad_meta_fileno(adp) != AD_SYMLINK)
+                && (ade = ad_entry(adp, ADEID_FINDERI)) != NULL) {
+	        memcpy(fdType, ade, 4);
                 if ( memcmp( fdType, "slnk", 4 ) == 0 ) {
 	 	    aint |= S_IFLNK;
             	}
@@ -838,6 +913,7 @@ int setfilparams(const AFPObj *obj, struct vol *vol,
     struct extmap	*em;
     int			bit, isad = 1, err = AFP_OK;
     char                *upath;
+    char		*ade = NULL;
     u_char              achar, *fdType, xyy[4]; /* uninitialized, OK 310105 */
     uint16_t		ashort, bshort, oshort;
     uint32_t		aint;
@@ -912,11 +988,16 @@ int setfilparams(const AFPObj *obj, struct vol *vol,
                     err = AFPERR_MISC;
                     goto setfilparam_done;
                 }
+                symbuf[len] = 0;
+                /* check before unlink(), so a rejected request keeps the file */
+                if (!symlink_target_safe(vol, path->u_name, symbuf)) {
+                    err = AFPERR_ACCESS;
+                    goto setfilparam_done;
+                }
                 if (unlink(path->u_name) != 0) {
                     err = AFPERR_MISC;
                     goto setfilparam_done;
                 }
-                symbuf[len] = 0;
                 if (symlink(symbuf, path->u_name) != 0) {
                     err = AFPERR_MISC;
                     goto setfilparam_done;
@@ -1041,7 +1122,12 @@ int setfilparams(const AFPObj *obj, struct vol *vol,
             ad_setdate(adp, AD_DATE_BACKUP, bdate);
             break;
         case FILPBIT_FINFO :
-            if (default_type( ad_entry( adp, ADEID_FINDERI ))
+            ade = ad_entry(adp, ADEID_FINDERI);
+            if (ade == NULL) {
+                LOG(log_debug, logtype_afpd, "setfilparams(\"%s\"): invalid FinderInfo", path->u_name);
+                break;
+            }
+            if (default_type(ade)
                     && ( 
                      ((em = getextmap( path->m_name )) &&
                       !memcmp(finder_buf, em->em_type, sizeof( em->em_type )) &&
@@ -1052,7 +1138,7 @@ int setfilparams(const AFPObj *obj, struct vol *vol,
             )) {
                 memcpy(finder_buf, ufinderi, 8 );
             }
-            memcpy(ad_entry( adp, ADEID_FINDERI ), finder_buf, 32 );
+            memcpy(ade, finder_buf, 32 );
             break;
         case FILPBIT_UNIXPR :
             if (upriv_bit) {
@@ -1061,8 +1147,10 @@ int setfilparams(const AFPObj *obj, struct vol *vol,
             break;
         case FILPBIT_PDINFO :
             if (obj->afp_version < 30) { /* else it's UTF8 name */
-                memcpy(ad_entry( adp, ADEID_FINDERI ), fdType, 4 );
-                memcpy(ad_entry( adp, ADEID_FINDERI ) + 4, "pdos", 4 );
+                if ((ade = ad_entry(adp, ADEID_FINDERI)) != NULL) {
+                    memcpy(ade, fdType, 4 );
+                    memcpy(ade + 4, "pdos", 4 );
+                }
                 break;
             }
             /* fallthrough */

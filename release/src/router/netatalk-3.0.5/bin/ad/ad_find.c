@@ -115,7 +115,7 @@ int ad_find(int argc, char **argv, AFPObj *obj)
         ERROR("Cant open volume \"%s\"", srchvol);
 
     uint16_t flags = CONV_TOLOWER;
-    char namebuf[MAXPATHLEN + 1];
+    char namebuf[MAXPATHLEN + 2]; /* convert_charset() needs dest_len + 2 */
     if (convert_charset(vol.vol->v_volcharset,
                         vol.vol->v_volcharset,
                         vol.vol->v_maccharset,

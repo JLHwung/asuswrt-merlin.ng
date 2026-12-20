@@ -130,6 +130,11 @@ static int unpack_header(struct ea * restrict ea)
 
     /* Check magic and version */
     buf = ea->ea_data;
+    if (ea->ea_size < EA_HEADER_SIZE) {
+        LOG(log_error, logtype_afpd, "unpack_header: short EA header: %zu", ea->ea_size);
+        ret = -1;
+        goto exit;
+    }
     memcpy(&uint32, buf, sizeof(uint32_t));
     if (uint32 != htonl(EA_MAGIC)) {
         LOG(log_error, logtype_afpd, "unpack_header: wrong magic 0x%08x", uint32);
@@ -164,6 +169,14 @@ static int unpack_header(struct ea * restrict ea)
 
     buf = ea->ea_data + EA_HEADER_SIZE;
     while (count < ea->ea_count) {
+        /* CVE-2026-44067: each entry needs a 4-byte size field and a NUL
+         * terminated name inside the header buffer */
+        if (ea->ea_size < (size_t)(buf - ea->ea_data) + 5
+            || memchr(buf + 4, 0, ea->ea_size - (size_t)(buf - ea->ea_data) - 4) == NULL) {
+            LOG(log_error, logtype_afpd, "unpack_header: EA header overrun at entry %u", count);
+            ret = -1;
+            goto exit;
+        }
         memcpy(&uint32, buf, 4); /* EA size */
         buf += 4;
         (*(ea->ea_entries))[count].ea_size = ntohl(uint32);
@@ -622,10 +635,19 @@ char *ea_path(const struct ea * restrict ea, const char * restrict eaname, int m
     strlcat(pathbuf, "::EA", MAXPATHLEN + 1);
 
     if (eaname) {
+        /* CVE-2026-44068: EA names must not escape the .AppleDouble dir */
+        if (strchr(eaname, '/') != NULL) {
+            LOG(log_warning, logtype_afpd, "ea_path: EA name contains '/': \"%s\"", eaname);
+            return NULL;
+        }
         strlcat(pathbuf, "::", MAXPATHLEN + 1);
         if (macname)
             if ((eaname = mtoupath(ea->vol, eaname)) == NULL)
                 return NULL;
+        if (strchr(eaname, '/') != NULL) {
+            LOG(log_warning, logtype_afpd, "ea_path: EA name contains '/': \"%s\"", eaname);
+            return NULL;
+        }
         strlcat(pathbuf, eaname, MAXPATHLEN + 1);
     }
 
@@ -1095,11 +1117,31 @@ int get_eacontent(VFS_FUNC_ARGS_EA_GETCONTENT)
                 break;
             }
 
+            /* CVE-2026-103933: maxreply must cover the 6 reply header bytes,
+             * else the subtraction below underflows */
+            if (maxreply <= MAX_REPLY_EXTRA_BYTES) {
+                memset(rbuf, 0, 4);
+                *rbuflen += 4;
+                close(fd);
+                ret = AFPERR_PARAM;
+                break;
+            }
+
             /* Check how much the client wants, give him what we think is right */
             maxreply -= MAX_REPLY_EXTRA_BYTES;
             if (maxreply > MAX_EA_SIZE)
                 maxreply = MAX_EA_SIZE;
-            toread = (maxreply < (*ea.ea_entries)[count].ea_size) ? maxreply : (*ea.ea_entries)[count].ea_size;
+
+            /* CVE-2026-103933: never truncate to, or trust, an on-disk size
+             * larger than the reply can hold */
+            if (maxreply < (*ea.ea_entries)[count].ea_size) {
+                memset(rbuf, 0, 4);
+                *rbuflen += 4;
+                close(fd);
+                ret = AFPERR_PARAM;
+                break;
+            }
+            toread = (*ea.ea_entries)[count].ea_size;
             LOG(log_debug, logtype_afpd, "get_eacontent('%s'): sending %u bytes", attruname, toread);
 
             /* Put length of EA data in reply buffer */
@@ -1695,7 +1737,6 @@ int ea_chmod_dir(VFS_FUNC_ARGS_SETDIRUNIXMODE)
     int ret = AFP_OK;
     unsigned int count = 0;
     const char *eaname;
-    const char *eaname_safe = NULL;
     struct ea ea;
 
     LOG(log_debug, logtype_afpd, "ea_chmod_dir('%s')", name);
@@ -1734,10 +1775,7 @@ int ea_chmod_dir(VFS_FUNC_ARGS_SETDIRUNIXMODE)
          * FIXME:
          * Until the EA code escapes / in EA name requests from the client, these therefor wont work.
          */
-        if ((eaname_safe = strrchr(eaname, '/'))) {
-            LOG(log_warning, logtype_afpd, "ea_chmod_dir('%s'): contains a slash", eaname);
-            eaname = eaname_safe;
-        }
+        /* names containing '/' are rejected by ea_path() (CVE-2026-44068) */
         if ((eaname = ea_path(&ea, eaname, 1)) == NULL) {
             ret = AFPERR_MISC;
             goto exit;

@@ -124,6 +124,88 @@ static int dssize = 0;  	     /* Directory stack (allocated) size... */
 static int dsidx = 0;   	     /* First free item index... */
 static struct scrit c1, c2;          /* search criteria */
 
+/* CVE-2026-49389: validate search spec lengths and offsets against the
+ * request buffer before parsing them (adapted from upstream 4.5.0) */
+struct catsearch_spec_layout {
+    size_t fixed_len;
+    size_t lname_offset;
+    size_t pdinfo_offset;
+    int has_lname;
+    int has_pdinfo;
+};
+
+static int catsearch_spec_layout(uint16_t fbitmap, uint16_t dbitmap,
+                                 uint32_t rbitmap,
+                                 struct catsearch_spec_layout *layout)
+{
+    memset(layout, 0, sizeof(*layout));
+
+    if (rbitmap & (1U << FILPBIT_ATTR))
+        layout->fixed_len += sizeof(c1.attr);
+    if (rbitmap & (1U << FILPBIT_PDID))
+        layout->fixed_len += sizeof(c1.pdid);
+    if (rbitmap & (1U << FILPBIT_CDATE))
+        layout->fixed_len += sizeof(c1.cdate);
+    if (rbitmap & (1U << FILPBIT_MDATE))
+        layout->fixed_len += sizeof(c1.mdate);
+    if (rbitmap & (1U << FILPBIT_BDATE))
+        layout->fixed_len += sizeof(c1.bdate);
+    if (rbitmap & (1U << FILPBIT_FINFO))
+        layout->fixed_len += sizeof(packed_finder);
+    if ((rbitmap & (1U << DIRPBIT_OFFCNT)) != 0) {
+        if (fbitmap == 0)
+            layout->fixed_len += sizeof(c1.offcnt);
+        else if (dbitmap != 0)
+            return AFPERR_BITMAP;
+    }
+    if (rbitmap & (1U << FILPBIT_LNAME)) {
+        layout->has_lname = 1;
+        layout->lname_offset = layout->fixed_len;
+        layout->fixed_len += sizeof(uint16_t);
+    }
+    if (rbitmap & (1U << FILPBIT_PDINFO)) {
+        layout->has_pdinfo = 1;
+        layout->pdinfo_offset = layout->fixed_len;
+        layout->fixed_len += 6;
+    }
+    return 0;
+}
+
+static int catsearch_validate_spec(const unsigned char *spec, size_t spec_len,
+                                   const struct catsearch_spec_layout *layout)
+{
+    size_t offset;
+    size_t len;
+    uint16_t name_offset;
+    uint16_t name_len;
+
+    if (spec_len < layout->fixed_len)
+        return AFPERR_PARAM;
+
+    if (layout->has_lname) {
+        offset = spec[layout->lname_offset + 1];
+        if (offset >= spec_len)
+            return AFPERR_PARAM;
+        len = spec[offset];
+        if (len > spec_len - offset - 1)
+            return AFPERR_PARAM;
+    }
+
+    if (layout->has_pdinfo) {
+        memcpy(&name_offset, spec + layout->pdinfo_offset, sizeof(name_offset));
+        name_offset = ntohs(name_offset);
+        if ((size_t)name_offset > spec_len || spec_len - (size_t)name_offset < 6)
+            return AFPERR_PARAM;
+        memcpy(&name_len, spec + name_offset + 4, sizeof(name_len));
+        name_len = ntohs(name_len);
+        if (name_len > UTF8FILELEN_EARLY)
+            name_len = UTF8FILELEN_EARLY;
+        if ((size_t)name_len > spec_len - (size_t)name_offset - 6)
+            return AFPERR_PARAM;
+    }
+    return 0;
+}
+
 /* Clears directory stack. */
 static void clearstack(void) 
 {
@@ -846,8 +928,12 @@ static int catsearch_afp(AFPObj *obj _U_, char *ibuf, size_t ibuflen,
                   char *rbuf, size_t *rbuflen, int ext)
 {
     struct vol *vol;
+    char *ibuf_start = ibuf;
     uint16_t   vid;
     uint16_t   spec_len;
+    uint16_t   spec2_len;
+    size_t     spec_area_len, spec2_area_len;
+    struct catsearch_spec_layout spec_layout;
     uint32_t   rmatches, reserved;
     uint32_t	catpos[4];
     uint32_t   pdid = 0;
@@ -862,8 +948,8 @@ static int catsearch_afp(AFPObj *obj _U_, char *ibuf, size_t ibuflen,
 
     *rbuflen = 0;
 
-    /* min header size */
-    if (ibuflen < 32) {
+    /* min header size: fixed header plus the first spec length field */
+    if (ibuflen < 36 + (ext ? sizeof(spec_len) : 1)) {
         return AFPERR_PARAM;
     }
 
@@ -914,6 +1000,35 @@ static int catsearch_afp(AFPObj *obj _U_, char *ibuf, size_t ibuflen,
     	c1.dbitmap &= (1<<DIRPBIT_LNAME) | (1<<DIRPBIT_PDID);
         spec_len = *(unsigned char*)ibuf;
     }
+
+    len = (size_t)(ibuf - ibuf_start);
+    if (len > ibuflen)
+        return AFPERR_PARAM;
+    spec_area_len = ibuflen - len;
+    if (spec_area_len < sizeof(spec_len)
+        || (size_t)spec_len > spec_area_len - sizeof(spec_len))
+        return AFPERR_PARAM;
+
+    spec2 = (unsigned char *)ibuf + sizeof(spec_len) + spec_len;
+    spec2_area_len = spec_area_len - sizeof(spec_len) - spec_len;
+    if (spec2_area_len < sizeof(spec2_len))
+        return AFPERR_PARAM;
+    if (ext) {
+        memcpy(&spec2_len, spec2, sizeof(spec2_len));
+        spec2_len = ntohs(spec2_len);
+    } else {
+        spec2_len = *spec2;
+    }
+    if ((size_t)spec2_len > spec2_area_len - sizeof(spec2_len))
+        return AFPERR_PARAM;
+
+    if ((ret = catsearch_spec_layout(c1.fbitmap, c1.dbitmap, c1.rbitmap, &spec_layout)) != 0)
+        return ret;
+    if ((ret = catsearch_validate_spec((unsigned char *)ibuf + sizeof(spec_len),
+                                       spec_len, &spec_layout)) != 0)
+        return ret;
+    if (catsearch_validate_spec(spec2 + sizeof(spec2_len), spec2_len, &spec_layout) != 0)
+        return AFPERR_PARAM;
 
     /* Parse file specifications */
     spec1 = (unsigned char*)ibuf;
@@ -1005,8 +1120,10 @@ static int catsearch_afp(AFPObj *obj _U_, char *ibuf, size_t ibuflen,
     /* Long name */
     if (c1.rbitmap & (1 << FILPBIT_LNAME)) {
         /* Get the long filename */	
-		memcpy(tmppath, bspec1 + spec1[1] + 1, (bspec1 + spec1[1])[0]);
-		tmppath[(bspec1 + spec1[1])[0]]= 0;
+		len = bspec1[spec_layout.lname_offset + 1];
+		namelen = bspec1[len];
+		memcpy(tmppath, bspec1 + len + 1, namelen);
+		tmppath[namelen] = 0;
 		len = convert_string ( vol->v_maccharset, CH_UCS2, tmppath, -1, c1.lname, sizeof(c1.lname));
         if (len == (size_t)(-1))
             return AFPERR_PARAM;
@@ -1021,6 +1138,7 @@ static int catsearch_afp(AFPObj *obj _U_, char *ibuf, size_t ibuflen,
     if (c1.rbitmap & (1 << FILPBIT_PDINFO)) {
 
 		/* offset */
+		spec1 = bspec1 + spec_layout.pdinfo_offset;
 		memcpy(&namelen, spec1, sizeof(namelen));
 		namelen = ntohs (namelen);
 

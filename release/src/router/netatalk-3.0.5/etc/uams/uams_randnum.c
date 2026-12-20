@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <ctype.h>
@@ -37,6 +38,20 @@ static DES_cblock	seskey;
 static DES_key_schedule	seskeysched;
 static struct passwd	*randpwd;
 static uint8_t         randbuf[8];
+
+/* CVE-2026-44061: compare authentication data in constant time */
+static int ct_memcmp(const void *a, const void *b, size_t n)
+{
+    const unsigned char *pa = (const unsigned char *)a;
+    const unsigned char *pb = (const unsigned char *)b;
+    unsigned char diff = 0;
+    size_t i;
+
+    for (i = 0; i < n; i++)
+        diff |= pa[i] ^ pb[i];
+
+    return diff != 0;
+}
 
 /* hash to a 16-bit number. this will generate completely harmless 
  * warnings on 64-bit machines. */
@@ -254,11 +269,16 @@ static int randpass(const struct passwd *pwd, const char *file,
     strcpy(path,  pwd->pw_dir );
     strcat(path, "/" );
     strcat(path, file + 2);
-    if (!uid)
-      seteuid(pwd->pw_uid); /* change ourselves to the user */
+    /* CVE-2026-44073: fail if the privilege change fails */
+    if (!uid && seteuid(pwd->pw_uid) < 0) { /* change ourselves to the user */
+      LOG(log_error, logtype_uams, "seteuid(%i) failed (%s)", pwd->pw_uid, strerror(errno));
+      return AFPERR_MISC;
+    }
     i = home_passwd(pwd, path, i, passwd, len, set);
-    if (!uid)
-      seteuid(0); /* change ourselves back to root */
+    if (!uid && seteuid(0) < 0) { /* change ourselves back to root */
+      LOG(log_error, logtype_uams, "seteuid(%i) failed (%s)", 0, strerror(errno));
+      return AFPERR_MISC;
+    }
     return i;
   } 
 
@@ -267,11 +287,15 @@ static int randpass(const struct passwd *pwd, const char *file,
 
   /* handle afppasswd file. we need to make sure that we're root
    * when we do this. */
-  if (uid)
-    seteuid(0);
+  if (uid && seteuid(0) < 0) {
+    LOG(log_error, logtype_uams, "seteuid(%i) failed (%s)", 0, strerror(errno));
+    return AFPERR_MISC;
+  }
   i = afppasswd(pwd, file, i, passwd, len, set);
-  if (uid)
-    seteuid(uid);
+  if (uid && seteuid(uid) < 0) {
+    LOG(log_error, logtype_uams, "seteuid(%i) failed (%s)", uid, strerror(errno));
+    return AFPERR_MISC;
+  }
   return i;
 }
 
@@ -347,7 +371,7 @@ static int randnum_logincont(void *obj, struct passwd **uam_pwd,
   memset(&seskeysched, 0, sizeof(seskeysched));
 
   /* test against what the client sent */
-  if (memcmp( randbuf, ibuf, sizeof(randbuf) )) { /* != */
+  if (ct_memcmp( randbuf, ibuf, sizeof(randbuf) )) { /* != */
     memset(randbuf, 0, sizeof(randbuf));
     return AFPERR_NOTAUTH;
   }
@@ -390,7 +414,7 @@ static int rand2num_logincont(void *obj, struct passwd **uam_pwd,
 	       &seskeysched, DES_ENCRYPT);
 
   /* test against client's reply */
-  if (memcmp(randbuf, ibuf, sizeof(randbuf))) { /* != */
+  if (ct_memcmp(randbuf, ibuf, sizeof(randbuf))) { /* != */
     memset(randbuf, 0, sizeof(randbuf));
     memset(&seskeysched, 0, sizeof(seskeysched));
     return AFPERR_NOTAUTH;
@@ -444,9 +468,9 @@ static int randnum_changepw(void *obj, const char *username _U_,
     DES_key_sched((DES_cblock *) ibuf, &seskeysched);
     ibuf -= PASSWDLEN; /* old passwd */
     DES_ecb_encrypt((DES_cblock *) ibuf, (DES_cblock *) ibuf, &seskeysched, DES_DECRYPT);
-    if (memcmp(seskey, ibuf, sizeof(seskey))) 
+    if (ct_memcmp(seskey, ibuf, sizeof(seskey))) 
 	err = AFPERR_NOTAUTH;
-    else if (memcmp(seskey, ibuf + PASSWDLEN, sizeof(seskey)) == 0)
+    else if (ct_memcmp(seskey, ibuf + PASSWDLEN, sizeof(seskey)) == 0)
         err = AFPERR_PWDSAME;
 #ifdef USE_CRACKLIB
     else if (FascistCheck(ibuf + PASSWDLEN, _PATH_CRACKLIB))

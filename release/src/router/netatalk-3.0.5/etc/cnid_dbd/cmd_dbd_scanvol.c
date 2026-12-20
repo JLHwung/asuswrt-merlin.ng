@@ -232,6 +232,26 @@ static int check_adfile(const char *fname, const struct stat *st, const char **n
 /* 
    Remove all files with file::EA* from adouble dir
 */
+/*
+  CVE-2026-142059: enter .AppleDouble without following a symlink, so
+  cleanup cannot be redirected outside the volume and chdir("..") returns
+  to the directory we came from.
+*/
+static int chdir_addir(void)
+{
+    int fd, ret;
+
+    if ((fd = open(ADv2_DIRNAME, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) == -1) {
+        if (errno == ELOOP || errno == ENOTDIR)
+            dbd_log(LOGSTD, "'%s/%s' is not a directory (symlink?), skipping it",
+                    cwdbuf, ADv2_DIRNAME);
+        return -1;
+    }
+    ret = fchdir(fd);
+    close(fd);
+    return ret;
+}
+
 static void remove_eafiles(const char *name, struct ea *ea)
 {
     DIR *dp = NULL;
@@ -244,7 +264,7 @@ static void remove_eafiles(const char *name, struct ea *ea)
         return;
     }
 
-    if ((chdir(ADv2_DIRNAME)) != 0) {
+    if ((chdir_addir()) != 0) {
         dbd_log(LOGSTD, "Couldn't chdir to '%s/%s': %s",
                 cwdbuf, ADv2_DIRNAME, strerror(errno));
         return;
@@ -344,6 +364,12 @@ static int check_addir(int volroot)
     if (vol->v_adouble == AD_VERSION_EA)
         return 0;
 
+    /* CVE-2026-142059: refuse a .AppleDouble that is not a real directory */
+    if (lstat(ADv2_DIRNAME, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        dbd_log(LOGSTD, "'%s/%s' is not a directory (symlink?)", cwdbuf, ADv2_DIRNAME);
+        return -1;
+    }
+
     /* Check for ad-dir */
     if ( (addir_ok = access(ADv2_DIRNAME, F_OK)) != 0) {
         if (errno != ENOENT) {
@@ -396,8 +422,8 @@ static int check_addir(int volroot)
             dbd_log( LOGSTD, "Couldnt stat %s: %s", cwdbuf, strerror(errno));
             return -1;
         }
-        chown(ADv2_DIRNAME, st.st_uid, st.st_gid);
-        chown(vol->ad_path(".", ADFLAGS_DIR), st.st_uid, st.st_gid);
+        lchown(ADv2_DIRNAME, st.st_uid, st.st_gid);
+        lchown(vol->ad_path(".", ADFLAGS_DIR), st.st_uid, st.st_gid);
     }
 
     return 0;
@@ -474,7 +500,7 @@ static int read_addir(void)
     struct dirent *ep;
     struct stat st;
 
-    if ((chdir(ADv2_DIRNAME)) != 0) {
+    if ((chdir_addir()) != 0) {
         if (vol->v_adouble == AD_VERSION_EA) {
             return 0;
         }
@@ -560,6 +586,7 @@ static int read_addir(void)
 static cnid_t check_cnid(const char *name, cnid_t did, struct stat *st, int adfile_ok)
 {
     int adflags = ADFLAGS_HF;
+    int err;
     cnid_t db_cnid, ad_cnid;
     struct adouble ad;
 
@@ -602,7 +629,13 @@ static cnid_t check_cnid(const char *name, cnid_t did, struct stat *st, int adfi
                     cwdbuf, name, strerror(errno));
             return CNID_INVALID;
         }
-        ad_setid( &ad, st->st_dev, st->st_ino, db_cnid, did, stamp);
+        err = ad_setid( &ad, st->st_dev, st->st_ino, db_cnid, did, stamp);
+        if (err == -1) {
+            dbd_log(LOGSTD, "Error setting new CNID, malformed adouble: '%s/%s'",
+                    cwdbuf, name);
+            ad_close(&ad, ADFLAGS_HF);
+            return CNID_INVALID;
+        }
         ad_flush(&ad);
         ad_close(&ad, ADFLAGS_HF);
     }

@@ -221,6 +221,12 @@ int comm_rcv(struct cnid_dbd_rqst *rqst, time_t timeout, const sigset_t *sigmask
         return 0;
     }
     rqst->name = nametmp;
+    /* CVE-2026-44050: rqst->name is a MAXPATHLEN + 1 buffer (main.c) */
+    if (rqst->namelen > MAXPATHLEN) {
+        LOG(log_error, logtype_cnid, "comm_rcv: name too long: %zu", (size_t)rqst->namelen);
+        invalidate_fd(cur_fd);
+        return 0;
+    }
     if (rqst->namelen && readt(cur_fd, (char *)rqst->name, rqst->namelen, 1, CNID_DBD_TIMEOUT)
         != rqst->namelen) {
         LOG(log_error, logtype_cnid, "error reading message name: %s", strerror(errno));

@@ -12,8 +12,10 @@
 #endif /* HAVE_CONFIG_H */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <sys/stat.h>
 
 #include <errno.h>
 
@@ -47,7 +49,7 @@ int setdeskmode(const struct vol *vol, const mode_t mode)
     EC_INIT;
     char		wd[ MAXPATHLEN + 1];
     struct stat         st;
-    char		modbuf[ 12 + 1], *m;
+    char		modbuf[MAXPATHLEN + 1];
     struct dirent	*deskp, *subp;
     DIR			*desk, *sub;
 
@@ -75,9 +77,6 @@ int setdeskmode(const struct vol *vol, const mode_t mode)
                 strcmp( deskp->d_name, ".." ) == 0 || strlen( deskp->d_name ) > 2 ) {
             continue;
         }
-        strcpy( modbuf, deskp->d_name );
-        strcat( modbuf, "/" );
-        m = strchr( modbuf, '\0' );
         if (( sub = opendir( deskp->d_name )) == NULL ) {
             continue;
         }
@@ -86,8 +85,8 @@ int setdeskmode(const struct vol *vol, const mode_t mode)
                     strcmp( subp->d_name, ".." ) == 0 ) {
                 continue;
             }
-            *m = '\0';
-            strcat( modbuf, subp->d_name );
+            /* CVE-2026-44056: subdirectory entries can be up to NAME_MAX long */
+            snprintf(modbuf, sizeof(modbuf), "%s/%s", deskp->d_name, subp->d_name);
             /* XXX: need to preserve special modes */
             if (lstat(modbuf, &st) < 0) {
                 LOG(log_error, logtype_afpd, "setdeskmode: stat %s: %s",fullpathname(modbuf), strerror(errno) );
@@ -128,7 +127,7 @@ int setdeskowner(const struct vol *vol, uid_t uid, gid_t gid)
 {
     EC_INIT;
     char		wd[ MAXPATHLEN + 1];
-    char		modbuf[12 + 1], *m;
+    char		modbuf[MAXPATHLEN + 1];
     struct dirent	*deskp, *subp;
     DIR			*desk, *sub;
 
@@ -153,9 +152,6 @@ int setdeskowner(const struct vol *vol, uid_t uid, gid_t gid)
                 strlen( deskp->d_name ) > 2 ) {
             continue;
         }
-        strcpy( modbuf, deskp->d_name );
-        strcat( modbuf, "/" );
-        m = strchr( modbuf, '\0' );
         if (( sub = opendir( deskp->d_name )) == NULL ) {
             continue;
         }
@@ -164,8 +160,8 @@ int setdeskowner(const struct vol *vol, uid_t uid, gid_t gid)
                     strcmp( subp->d_name, ".." ) == 0 ) {
                 continue;
             }
-            *m = '\0';
-            strcat( modbuf, subp->d_name );
+            /* CVE-2026-44056: subdirectory entries can be up to NAME_MAX long */
+            snprintf(modbuf, sizeof(modbuf), "%s/%s", deskp->d_name, subp->d_name);
             /* XXX: add special any uid, ignore group bits */
             if ( chown( modbuf, uid, gid ) < 0 && errno != EPERM ) {
                 LOG(log_error, logtype_afpd, "setdeskown: chown %s: %s", fullpathname(modbuf), strerror(errno) );
@@ -196,7 +192,6 @@ static void create_appledesktop_folder(const struct vol * vol)
 {
     bstring olddtpath = NULL, dtpath = NULL;
     struct stat st;
-    char *cmd_argv[4];
 
     olddtpath = bfromcstr(vol->v_path);
     bcatcstr(olddtpath, "/" APPLEDESKTOP);
@@ -204,26 +199,23 @@ static void create_appledesktop_folder(const struct vol * vol)
     dtpath = bfromcstr(vol->v_dbpath);
     bcatcstr(dtpath, "/" APPLEDESKTOP);
 
+    become_root();
+
     if (lstat(cfrombstr(dtpath), &st) != 0) {
-
-        become_root();
-
-        if (lstat(cfrombstr(olddtpath), &st) == 0) {
-            cmd_argv[0] = "mv";
-            cmd_argv[1] = bdata(olddtpath);
-            cmd_argv[2] = bdata(dtpath);
-            cmd_argv[3] = NULL;
-            if (run_cmd("mv", cmd_argv) != 0) {
-                LOG(log_error, logtype_afpd, "moving .AppleDesktop from \"%s\" to \"%s\" failed",
+        if ((lstat(cfrombstr(olddtpath), &st) == 0) && (S_ISDIR(st.st_mode) != 0)) {
+	    if (rename(bdata(olddtpath), bdata(dtpath)) != 0) {
+                LOG(log_error, logtype_afpd, "moving .AppleDesktop from \"%s\" failed; creating new dir \"%s\"",
                     bdata(olddtpath), bdata(dtpath));
                 mkdir(cfrombstr(dtpath), 0777);
             }
         } else {
+            LOG(log_debug, logtype_afpd, "no valid .AppleDesktop dir found; creating new dir \"%s\"",
+                bdata(dtpath));
             mkdir(cfrombstr(dtpath), 0777);
         }
-
-        unbecome_root();
     }
+
+    unbecome_root();
 
     bdestroy(dtpath);
     bdestroy(olddtpath);
@@ -843,7 +835,7 @@ static int ad_addcomment(const AFPObj *obj, struct vol *vol, struct path *path, 
         return( AFPERR_ACCESS );
     }
 
-    if (ad_getentryoff(adp, ADEID_COMMENT)) {
+    if (ad_getentryoff(adp, ADEID_COMMENT) && ad_entry(adp, ADEID_COMMENT)) {
         if ( (ad_get_MD_flags( adp ) & O_CREAT) ) {
             if ( *path->m_name == '\0' ) {
                 name = (char *)curdir->d_m_name->data;
@@ -916,7 +908,7 @@ static int ad_getcomment(struct vol *vol, struct path *path, char *rbuf, size_t 
         return( AFPERR_NOITEM );
     }
 
-    if (!ad_getentryoff(adp, ADEID_COMMENT)) {
+    if (!ad_getentryoff(adp, ADEID_COMMENT) || !ad_entry(adp, ADEID_COMMENT)) {
         ad_close(adp, ADFLAGS_HF);
         return AFPERR_NOITEM;
     }
