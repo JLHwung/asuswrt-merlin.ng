@@ -2,3 +2,7 @@
 # previous release, one per line; checked by smoke-test-rt-ac87u.py.
 # A shared library replaced by another version of the same soname needs
 # no entry. Old entries are harmless once a release no longer has them.
+/rom/etc/ssl/certs/letsencrypt.pem # acme.sh 3.1.8 update (384.13_14): expired DST Root CA X3 (2021-09-30), read by nothing
+/rom/etc/ssl/certs/DST_Root_CA_X3.pem # acme.sh 3.1.8 update (384.13_14): same expired DST Root CA X3, shipped by the rom/ tar copy
+/etc/ssl/certs/letsencrypt.pem # runtime path of /rom/etc/ssl/certs/letsencrypt.pem (etc -> tmp/etc, filled from /rom/etc)
+/etc/ssl/certs/DST_Root_CA_X3.pem # runtime path of /rom/etc/ssl/certs/DST_Root_CA_X3.pem
