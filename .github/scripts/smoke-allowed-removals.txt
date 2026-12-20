@@ -1,0 +1,4 @@
+# Paths that may disappear from the root file system compared with the
+# previous release, one per line; checked by smoke-test-rt-ac87u.py.
+# A shared library replaced by another version of the same soname needs
+# no entry. Old entries are harmless once a release no longer has them.

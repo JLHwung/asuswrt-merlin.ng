@@ -1,8 +1,8 @@
 name: Build RT-AC87U firmware
 
-# Push a 384.13_* tag to build the firmware and publish it as a GitHub
-# release; run it by hand to only build it (the image is kept as a workflow
-# artifact).
+# Push a 384.13_* tag to build the firmware, smoke-test it against the
+# previous release and publish it as a GitHub release; run it by hand to
+# only build and test it (the image is kept as a workflow artifact).
 on:
   push:
     tags:
@@ -72,8 +72,63 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  release:
+  smoke-test:
     needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the test script
+        uses: actions/checkout@v7
+        with:
+          path: src
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Download the image
+        uses: actions/download-artifact@v8
+        with:
+          name: rt-ac87u-firmware
+          path: dist
+
+      - name: Install qemu and squashfs-tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qemu-user-static squashfs-tools
+
+      # Compare with the release before this tag, or with the newest
+      # release when building a branch.
+      - name: Download the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --limit 100 --json tagName --jq '.[].tagName' | { grep '^384\.13_' || true; } | sort -V)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            prev=$(printf '%s\n' $tags "$GITHUB_REF_NAME" | sort -uV \
+              | grep -x -B1 -F "$GITHUB_REF_NAME" | head -n1)
+            [ "$prev" != "$GITHUB_REF_NAME" ] || prev=
+          else
+            prev=$(printf '%s\n' $tags | tail -n1)
+          fi
+          mkdir prev
+          if [ -n "$prev" ]; then
+            echo "Previous release: $prev"
+            gh release download "$prev" --repo "$GITHUB_REPOSITORY" \
+              --pattern 'RT-AC87U_*.trx' --dir prev
+          fi
+
+      - name: Smoke-test the image
+        run: |
+          old=()
+          for f in prev/RT-AC87U_*.trx; do [ ! -e "$f" ] || old=(--old "$f"); done
+          python3 src/.github/scripts/smoke-test-rt-ac87u.py \
+            --new dist/RT-AC87U_*.trx "${old[@]}" \
+            --allowed-removals src/.github/scripts/smoke-allowed-removals.txt
+
+  release:
+    needs: [build, smoke-test]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     permissions:
