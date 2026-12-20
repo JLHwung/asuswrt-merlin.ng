@@ -5379,16 +5379,19 @@ pcre-8.31/stamp-h1:
 
 pcre-8.31: pcre-8.31/stamp-h1
 
+# The pcre-8.31 directory holds PCRE 8.45 (last PCRE1 release; same sonames
+# libpcre.so.1 and libpcreposix.so.0). The name is kept for the many references
+# to it (lighttpd, freeradius, obj-y lists).
 pcre-8.31-install: pcre-8.31
 	@$(SEP)
-	install -D pcre-8.31/.libs/libpcre.so.1.0.1 $(INSTALLDIR)/pcre-8.31/usr/lib/libpcre.so.1.0.1
-	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcre.so.1.0.1 libpcre.so.1
-	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcre.so.1.0.1 libpcre.so
-	$(STRIP) -s $(INSTALLDIR)/pcre-8.31/usr/lib/libpcre.so.1.0.1
-	install -D pcre-8.31/.libs/libpcreposix.so.0.0.1 $(INSTALLDIR)/pcre-8.31/usr/lib/libpcreposix.so.0.0.1
-	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcreposix.so.0.0.1 libpcreposix.so.0
-	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcreposix.so.0.0.1 libpcreposix.so
-	$(STRIP) -s $(INSTALLDIR)/pcre-8.31/usr/lib/libpcreposix.so.0.0.1
+	install -D pcre-8.31/.libs/libpcre.so.1.2.13 $(INSTALLDIR)/pcre-8.31/usr/lib/libpcre.so.1.2.13
+	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcre.so.1.2.13 libpcre.so.1
+	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcre.so.1.2.13 libpcre.so
+	$(STRIP) -s $(INSTALLDIR)/pcre-8.31/usr/lib/libpcre.so.1.2.13
+	install -D pcre-8.31/.libs/libpcreposix.so.0.0.7 $(INSTALLDIR)/pcre-8.31/usr/lib/libpcreposix.so.0.0.7
+	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcreposix.so.0.0.7 libpcreposix.so.0
+	cd $(INSTALLDIR)/pcre-8.31/usr/lib && ln -sf libpcreposix.so.0.0.7 libpcreposix.so
+	$(STRIP) -s $(INSTALLDIR)/pcre-8.31/usr/lib/libpcreposix.so.0.0.7
 
 pcre-8.31-clean:
 	-@$(MAKE) -C pcre-8.31 clean

@@ -6,6 +6,7 @@ config.log
 config.status
 libpcre.pc
 libpcre16.pc
+libpcre32.pc
 libpcrecpp.pc
 libpcreposix.pc
 libtool
