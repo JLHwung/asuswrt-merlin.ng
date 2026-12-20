@@ -1,7 +1,7 @@
 /* ASUSWRT-Merlin custom configuration */
 
-/* Override SSH 2.0 ident */
-#define LOCAL_IDENT "SSH-2.0-dropbear"
+/* Override SSH 2.0 ident: "SSH-2.0-dropbear" (no version) */
+#define IDENT_VERSION_PART ""
 
 /* Set INETD_MODE if you want to be able to run Dropbear with inetd (or
  * similar), where it will use stdin/stdout for connections, and each process
@@ -36,8 +36,11 @@
 #define DEFAULT_PATH "/bin:/sbin:/usr/bin:/usr/sbin:/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin"
 #define DEFAULT_ROOT_PATH "/bin:/sbin:/usr/bin:/usr/sbin:/opt/bin:/opt/sbin:/opt/usr/bin:/opt/usr/sbin"
 
-/* Linux will attempt TCP fast open, falling back if not supported by the kernel.
- * Currently server is enabled but client is disabled by default until there
- * is further compatibility testing */
-#define DROPBEAR_SERVER_TCP_FAST_OPEN 0
-#define DROPBEAR_CLIENT_TCP_FAST_OPEN 0
+/* Unix domain socket forwarding (new since 2024.84) was not available in the
+ * 2022.83 build; keep it disabled. All router logins are uid 0 anyway, see
+ * CVE-2025-14282 for the class of issue it opens on multi-user systems. */
+#define DROPBEAR_SVR_LOCALSTREAMFWD 0
+#define DROPBEAR_SVR_REMOTESTREAMFWD 0
+
+/* TCP fast open is now off by default upstream (both server and client),
+ * matching the previous Merlin setting, so it is no longer overridden here. */
