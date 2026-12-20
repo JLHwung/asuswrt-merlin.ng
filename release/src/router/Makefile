@@ -5974,7 +5974,8 @@ hndck:
 
 expat-2.0.1/stamp-h1:
 	cd $(TOP)/expat-2.0.1 && \
-	$(CONFIGURE) --prefix=/usr
+	$(CONFIGURE) --prefix=/usr --disable-maintainer-mode \
+		--without-docbook --without-examples --without-tests --with-dev-urandom
 	touch $@
 
 expat-2.0.1: expat-2.0.1/stamp-h1
@@ -5983,9 +5984,9 @@ expat-2.0.1: expat-2.0.1/stamp-h1
 	sed 's|/usr/lib|$(STAGEDIR)/usr/lib|g' -i $(STAGEDIR)/usr/lib/libexpat.la
 
 expat-2.0.1-install:
-	install -D expat-2.0.1/.libs/libexpat.so.1.5.2 $(INSTALLDIR)/expat-2.0.1/usr/lib/libexpat.so.1.5.2
-	$(STRIP) $(INSTALLDIR)/expat-2.0.1/usr/lib/libexpat.so.1.5.2
-	cd $(INSTALLDIR)/expat-2.0.1/usr/lib && ln -sf libexpat.so.1.5.2 libexpat.so.1
+	install -D expat-2.0.1/lib/.libs/libexpat.so.1.14.0 $(INSTALLDIR)/expat-2.0.1/usr/lib/libexpat.so.1.14.0
+	$(STRIP) $(INSTALLDIR)/expat-2.0.1/usr/lib/libexpat.so.1.14.0
+	cd $(INSTALLDIR)/expat-2.0.1/usr/lib && ln -sf libexpat.so.1.14.0 libexpat.so.1
 
 expat-2.0.1-clean:
 	-@$(MAKE) -C expat-2.0.1 clean

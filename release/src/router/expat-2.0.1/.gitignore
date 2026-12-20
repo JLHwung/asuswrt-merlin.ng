@@ -13,3 +13,13 @@ config.status
 libtool
 expat_config.h
 xmlwf/xmlwf
+# expat 2.11.0 build outputs
+/cmake/autotools/expat-config-version.cmake
+/cmake/autotools/expat-noconfig.cmake
+/cmake/autotools/expat.cmake
+/cmake/expat-config.cmake
+/expat.pc
+/gennmtab/gennmtab
+/lib/libexpat.map
+/run.sh
+.dirstamp
