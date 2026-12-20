@@ -86,6 +86,7 @@ Example set of cookies:
 #include "parsedate.h"
 #include "rename.h"
 #include "strdup.h"
+#include "curlx/dynbuf.h"
 #include "llist.h"
 #include "curlx/strparse.h"
 
@@ -496,10 +497,17 @@ parse_cookie_header(struct Curl_easy *data,
     struct Curl_str val;
 
     /* we have a <name>=<value> pair or a stand-alone word here */
-    if(!curlx_str_cspn(&ptr, &name, ";\t\r\n=")) {
+    if(!curlx_str_cspn(&ptr, &name, ";\r\n=")) {
       bool done = FALSE;
       bool sep = FALSE;
       curlx_str_trimblanks(&name);
+
+      /* TAB is no longer a separator: reject names with an embedded TAB, as
+         upstream does via invalid_octets() */
+      if(memchr(curlx_str(&name), '\t', curlx_strlen(&name))) {
+        infof(data, "cookie contains TAB, dropping");
+        return CERR_TAB;
+      }
 
       if(!curlx_str_single(&ptr, '=')) {
         sep = TRUE; /* a '=' was used */
@@ -1209,7 +1217,11 @@ struct CookieInfo *Curl_cookie_init(struct Curl_easy *data,
       struct dynbuf buf;
       bool eof = FALSE;
       CURLcode result;
-      curlx_dyn_init(&buf, MAX_COOKIE_LINE);
+      /* get_netscape_format() uses curl_maprintf(), which returns at most
+         DYN_APRINTF - 1 bytes. cookie_output() adds a newline (CRLF on
+         Windows), and this dynbuf needs one more byte for its
+         null-terminator. This is a cap, not an allocation. */
+      curlx_dyn_init(&buf, DYN_APRINTF + 2);
       do {
         result = Curl_get_line(&buf, fp, &eof);
         if(!result) {

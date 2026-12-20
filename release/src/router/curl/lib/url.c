@@ -304,6 +304,7 @@ CURLcode Curl_close(struct Curl_easy **datap)
   Curl_safefree(data->state.most_recent_ftp_entrypath);
   Curl_safefree(data->info.contenttype);
   Curl_safefree(data->info.wouldredirect);
+  Curl_safefree(data->info.effective_url);
 
   data_priority_cleanup(data);
 
@@ -325,7 +326,7 @@ CURLcode Curl_close(struct Curl_easy **datap)
   Curl_safefree(data->state.aptr.ref);
   Curl_safefree(data->state.aptr.host);
 #ifndef CURL_DISABLE_COOKIES
-  Curl_safefree(data->state.aptr.cookiehost);
+  Curl_safefree(data->req.cookiehost);
 #endif
 #ifndef CURL_DISABLE_RTSP
   Curl_safefree(data->state.aptr.rtsp_transport);
@@ -792,7 +793,11 @@ struct url_conn_match {
   BIT(may_multiplex);
   BIT(want_ntlm_http);
   BIT(want_proxy_ntlm_http);
-
+  BIT(may_tls); /* May upgrade clear-text connection to TLS, can only reuse
+                 * connections that have matching TLS configuration.
+                 * Always TRUE if `req_tls` is TRUE. */
+  BIT(require_tls); /* Requires TLS use from a clear-text start, can only
+                 * reuse connections that have TLS. */
   BIT(wait_pipe);
   BIT(force_reuse);
   BIT(seen_pending_conn);
@@ -812,18 +817,23 @@ static bool url_match_connect_config(struct connectdata *conn,
      && m->data->set.ipver != conn->ip_version)
     return FALSE;
 
+  /* When needle has specific local bind settings, those have to match.
+   * If it does not, any other connection might do when it comes to ports. */
+  if(m->needle->localport &&
+     ((conn->localport != m->needle->localport) ||
+      (conn->localportrange != m->needle->localportrange)))
+    return FALSE;
+  /* For interface related bind options, we require a full match
+   * as connection might go totally different ways (VPNs, for example). */
+  if((m->needle->localdev != conn->localdev) &&
+     (!m->needle->localdev || !conn->localdev ||
+      strcmp(conn->localdev, m->needle->localdev)))
+    return FALSE;
+
   if(m->needle->localdev || m->needle->localport) {
     /* If we are bound to a specific local end (IP+port), we must not reuse a
        random other one, although if we did not ask for a particular one we
-       can reuse one that was bound.
-
-       This comparison is a bit rough and too strict. Since the input
-       parameters can be specified in numerous ways and still end up the same
-       it would take a lot of processing to make it really accurate. Instead,
-       this matching will assume that reuses of bound connections will most
-       likely also reuse the exact same binding parameters and missing out a
-       few edge cases should not hurt anyone much.
-    */
+       can reuse one that was bound. */
     if((conn->localport != m->needle->localport) ||
        (conn->localportrange != m->needle->localportrange) ||
        (m->needle->localdev &&
@@ -944,6 +954,9 @@ static bool url_match_ssl_use(struct connectdata *conn,
        (get_protocol_family(conn->handler) != m->needle->handler->protocol))
       return FALSE;
   }
+  else if(m->require_tls)
+    /* a clear-text STARTTLS protocol with required TLS */
+    return FALSE;
   return TRUE;
 }
 
@@ -1135,8 +1148,8 @@ static bool url_match_destination(struct connectdata *conn,
 static bool url_match_ssl_config(struct connectdata *conn,
                                  struct url_conn_match *m)
 {
-  /* If talking TLS, conn needs to use the same SSL options. */
-  if((m->needle->handler->flags & PROTOPT_SSL) &&
+  /* If talking/upgrading to TLS, conn needs to use the same SSL options. */
+  if(((m->needle->handler->flags & PROTOPT_SSL) || m->may_tls) &&
      !Curl_ssl_conn_config_match(m->data, conn, FALSE)) {
     DEBUGF(infof(m->data,
                  "Connection #%" FMT_OFF_T
@@ -1333,6 +1346,8 @@ ConnectionExists(struct Curl_easy *data,
      (needle->handler->protocol & PROTO_FAMILY_HTTP));
 #endif
 #endif
+  match.require_tls = data->set.use_ssl >= CURLUSESSL_CONTROL;
+  match.may_tls = data->set.use_ssl > CURLUSESSL_NONE;
 
   /* Find a connection in the pool that matches what "data + needle"
    * requires. If a suitable candidate is found, it is attached to "data". */
@@ -1410,9 +1425,18 @@ static struct connectdata *allocate_conn(struct Curl_easy *data)
   /* Initialize the attached xfers bitset */
   Curl_uint_spbset_init(&conn->xfers_attached);
 
-  /* Store the local bind parameters that will be used for this connection */
-  if(data->set.str[STRING_DEVICE]) {
-    conn->localdev = strdup(data->set.str[STRING_DEVICE]);
+  /* Store the local bind parameters that will be used for this connection.
+     All parts of CURLOPT_INTERFACE (device, "if!" interface and "host!"
+     address) are kept so that connection reuse matching considers the full
+     binding. */
+  if(data->set.str[STRING_DEVICE] || data->set.str[STRING_INTERFACE] ||
+     data->set.str[STRING_BINDHOST]) {
+    const char *dev = data->set.str[STRING_DEVICE];
+    const char *iface = data->set.str[STRING_INTERFACE];
+    const char *bindhost = data->set.str[STRING_BINDHOST];
+    conn->localdev = curl_maprintf("dev:%s\niface:%s\nhost:%s",
+                                   dev ? dev : "", iface ? iface : "",
+                                   bindhost ? bindhost : "");
     if(!conn->localdev)
       goto error;
   }

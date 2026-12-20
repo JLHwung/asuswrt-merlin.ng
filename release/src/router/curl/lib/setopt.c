@@ -1371,6 +1371,9 @@ static CURLcode setopt_slist(struct Curl_easy *data, CURLoption option,
      * Set a list with HTTP headers to use (or replace internals with)
      */
     s->headers = slist;
+#ifndef CURL_DISABLE_MIME
+    curl_mime_headers(&data->set.mimepost, NULL, 0);
+#endif
     break;
 #endif
 #ifndef CURL_DISABLE_TELNET
@@ -1758,6 +1761,8 @@ static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
      */
     if(s->str[STRING_AWS_SIGV4])
       s->httpauth = CURLAUTH_AWS_SIGV4;
+    else
+      s->httpauth &= ~CURLAUTH_AWS_SIGV4;
     break;
 #endif
   case CURLOPT_REFERER:

@@ -33,7 +33,9 @@ struct Curl_cfilter;
 struct Curl_easy;
 struct Curl_ssl_scache;
 struct Curl_ssl_session;
+struct connectdata;
 struct ssl_peer;
+struct ssl_primary_config;
 
 /* RFC 8446 (TLSv1.3) restrict lifetime to one week max, for
  * other, less secure versions, we restrict it to a day */
@@ -64,6 +66,23 @@ CURLcode Curl_ssl_peer_key_make(struct Curl_cfilter *cf,
                                 const struct ssl_peer *peer,
                                 const char *tls_id,
                                 char **ppeer_key);
+
+/**
+ * Like Curl_ssl_peer_key_make() but takes the primary config and peer
+ * descriptors directly, without requiring a Curl_cfilter. Exposed for
+ * unit testing.
+ * @param ssl      the primary SSL config to key on
+ * @param peer     the peer the filter wants to talk to
+ * @param conn     the connection used, or NULL
+ * @param tls_id   identifier of TLS implementation for sessions
+ * @param ppeer_key on successful return, the key generated
+ */
+CURLcode Curl_ssl_peer_key_build(struct ssl_primary_config *ssl,
+                                 const struct ssl_peer *peer,
+                                 struct connectdata *conn,
+                                 const char *scheme,
+                                 const char *tls_id,
+                                 char **ppeer_key);
 
 /* Return if there is a session cache shall be used.
  * An ssl session might not be configured or not available for

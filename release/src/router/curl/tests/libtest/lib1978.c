@@ -93,6 +93,11 @@ static CURLcode test_lib1978(const char *URL)
   test_setopt(curl, CURLOPT_CONNECT_TO, connect_to);
 
   res = curl_easy_perform(curl);
+  if(res)
+    goto test_cleanup;
+
+  test_setopt(curl, CURLOPT_AWS_SIGV4, NULL);
+  res = curl_easy_perform(curl);
 
 test_cleanup:
 

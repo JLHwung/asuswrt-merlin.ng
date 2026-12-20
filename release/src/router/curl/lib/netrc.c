@@ -344,7 +344,15 @@ static NETRCcode parsenetrc(struct store_netrc *store,
 out:
   curlx_dyn_free(&token);
   if(!retcode) {
-    if(!password && our_login) {
+    if(specific_login && !our_login && (found & FOUND_LOGIN) && password) {
+      /* host matched and had a login keyword that did not match the
+         requested user, but we still collected a password from that
+         entry. Do not leak it to the caller. */
+      free(password);
+      password = NULL;
+      retcode = NETRC_NO_MATCH;
+    }
+    else if(!password && our_login) {
       /* success without a password, set a blank one */
       password = strdup("");
       if(!password)

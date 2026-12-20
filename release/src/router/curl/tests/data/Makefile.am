@@ -225,7 +225,7 @@ test1660 test1661 test1662 test1663 test1664 \
 \
 test1670 test1671 \
 \
-test1680 test1681 test1682 test1683 \
+test1680 test1681 test1682 test1683 test1686 \
 \
 test1700 test1701 test1702 test1703 test1704 test1705 test1706 test1707 \
 test1708 test1709 test1710 test1711 \
@@ -242,7 +242,7 @@ test1955 test1956 test1957 test1958 test1959 test1960 test1964 \
 test1970 test1971 test1972 test1973 test1974 test1975 test1976 test1977 \
 test1978 test1979 test1980 test1981 \
 \
-test2000 test2001 test2002 test2003 test2004 test2005 \
+test2000 test2001 test2002 test2003 test2004 test2005 test2006 \
 \
                                                                test2023 \
 test2024 test2025 test2026 test2027 test2028 test2029 test2030 test2031 \
@@ -263,7 +263,7 @@ test2309 \
 \
 test2400 test2401 test2402 test2403 test2404 test2405 test2406 \
 \
-test2500 test2501 test2502 test2503 \
+test2500 test2501 test2502 test2503 test2504 \
 \
 test2600 test2601 test2602 test2603 test2604 \
 \
@@ -281,6 +281,17 @@ test3100 test3101 test3102 test3103 test3104 test3105 \
 \
 test3200 test3201 test3202 test3203 test3204 test3205 test3206 test3207 test3208 \
 test3209 test3210 test3211 test3212 test3213 test3214 test3215 \
+\
+test3303 test3304 \
+test2885 \
+test3109 \
+test1862 \
+test3037 test3038 \
+test3595 \
+test1876 \
+test1718 \
+test3173 \
+test3235 test3236 \
 test4000 test4001
 
 EXTRA_DIST = $(TESTCASES) DISABLED

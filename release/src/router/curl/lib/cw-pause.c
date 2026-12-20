@@ -76,6 +76,7 @@ struct cw_pause_ctx {
   struct Curl_cwriter super;
   struct cw_pause_buf *buf;
   size_t buf_total;
+  BIT(flushing); /* inside cw_pause_flush() */
 };
 
 static CURLcode cw_pause_write(struct Curl_easy *data,
@@ -121,8 +122,8 @@ static void cw_pause_close(struct Curl_easy *data, struct Curl_cwriter *writer)
   cw_pause_bufs_free(ctx);
 }
 
-static CURLcode cw_pause_flush(struct Curl_easy *data,
-                               struct Curl_cwriter *cw_pause)
+static CURLcode cw_pause_flush_do(struct Curl_easy *data,
+                                  struct Curl_cwriter *cw_pause)
 {
   struct cw_pause_ctx *ctx = (struct cw_pause_ctx *)cw_pause;
   bool decoding = Curl_cwriter_is_content_decoding(data);
@@ -161,6 +162,24 @@ static CURLcode cw_pause_flush(struct Curl_easy *data,
       *plast = NULL;
     }
   }
+  return result;
+}
+
+static CURLcode cw_pause_flush(struct Curl_easy *data,
+                               struct Curl_cwriter *cw_pause)
+{
+  struct cw_pause_ctx *ctx = (struct cw_pause_ctx *)cw_pause;
+  CURLcode result;
+
+  /* A callback may unpause the transfer while we write, which flushes
+     again. The running flush has not consumed the chunk it writes yet,
+     so a nested call must leave the chain alone. The outer loop notices
+     the unpause. */
+  if(ctx->flushing)
+    return CURLE_OK;
+  ctx->flushing = TRUE;
+  result = cw_pause_flush_do(data, cw_pause);
+  ctx->flushing = FALSE;
   return result;
 }
 
@@ -215,14 +234,16 @@ static CURLcode cw_pause_write(struct Curl_easy *data,
       ctx->buf = cwbuf;
       result = Curl_bufq_cwrite(&ctx->buf->b, buf, blen, &nwritten);
     }
+    /* Count queued bytes before tracing: the debug callback may unpause and
+       flush the buffer before this frame resumes. */
+    ctx->buf_total += nwritten;
     CURL_TRC_WRITE(data, "[PAUSE] buffer %zu more bytes of type %x, "
-                   "total=%zu -> %d", nwritten, type, ctx->buf_total + wlen,
+                   "total=%zu -> %d", nwritten, type, ctx->buf_total,
                    result);
     if(result)
       return result;
     buf += nwritten;
     blen -= nwritten;
-    ctx->buf_total += nwritten;
   } while(blen);
 
   return result;

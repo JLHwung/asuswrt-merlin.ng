@@ -108,6 +108,47 @@ CURLcode Curl_output_digest(struct Curl_easy *data,
     userp = data->state.aptr.user;
     passwdp = data->state.aptr.passwd;
     authp = &data->state.authhost;
+
+    /* The host Digest challenge-response state is kept in the easy handle
+       and reused across requests. Flush it whenever the origin
+       (scheme+host+port) or the credentials have changed since the state
+       was recorded, so that an Authorization header is never computed from
+       another origin's challenge or with superseded credentials. */
+    {
+      struct connectdata *conn = data->conn;
+      const char *ohost = conn->host.name ? conn->host.name : "";
+      const char *u = userp ? userp : "";
+      const char *p = passwdp ? passwdp : "";
+      bool flush = FALSE;
+
+      if(digest->origin_host &&
+         ((digest->origin_port != conn->remote_port) ||
+          (digest->origin_scheme != conn->handler->scheme) ||
+          !curl_strequal(digest->origin_host, ohost)))
+        flush = TRUE;
+      else if(digest->creds_user && digest->creds_passwd &&
+              (strcmp(digest->creds_user, u) ||
+               strcmp(digest->creds_passwd, p)))
+        flush = TRUE;
+
+      if(flush)
+        /* flush host Digest state */
+        Curl_auth_digest_cleanup(digest);
+
+      Curl_safefree(digest->origin_host);
+      Curl_safefree(digest->creds_user);
+      Curl_safefree(digest->creds_passwd);
+      digest->origin_host = strdup(ohost);
+      digest->origin_port = conn->remote_port;
+      digest->origin_scheme = conn->handler->scheme;
+      digest->creds_user = strdup(u);
+      digest->creds_passwd = strdup(p);
+      if(!digest->origin_host || !digest->creds_user ||
+         !digest->creds_passwd) {
+        Curl_auth_digest_cleanup(digest);
+        return CURLE_OUT_OF_MEMORY;
+      }
+    }
   }
 
   Curl_safefree(*allocuserpwd);

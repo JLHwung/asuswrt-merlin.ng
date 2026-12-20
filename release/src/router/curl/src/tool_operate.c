@@ -690,6 +690,9 @@ static CURLcode post_per_transfer(struct per_transfer *per,
     curl_easy_getinfo(curl, CURLINFO_CONDITION_UNMET, &cond_unmet);
     if(!cond_unmet && !tool_create_output_file(outs, config))
       result = CURLE_WRITE_ERROR;
+    if(!result && outs->stream && per->hdrcbdata.headlist &&
+       tool_write_headers(&per->hdrcbdata, outs->stream))
+      result = CURLE_WRITE_ERROR;
   }
 
   if(!outs->s_isreg && outs->stream) {

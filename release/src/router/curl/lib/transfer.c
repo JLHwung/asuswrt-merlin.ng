@@ -544,6 +544,7 @@ CURLcode Curl_pretransfer(struct Curl_easy *data)
   data->state.authhost.want = data->set.httpauth;
   data->state.authproxy.want = data->set.proxyauth;
   Curl_safefree(data->info.wouldredirect);
+  Curl_safefree(data->info.effective_url);
   Curl_data_priority_clear_state(data);
 
   if(data->state.httpreq == HTTPREQ_PUT)
@@ -647,6 +648,12 @@ CURLcode Curl_pretransfer(struct Curl_easy *data)
 #endif
 
   data->req.headerbytecount = 0;
+  /* a previous transfer on this handle may have ended with a rewind request
+   * still pending (a follow or auth retry that failed). This is a new
+   * transfer, so drop those readers now instead of letting a later upload
+   * read from them. */
+  data->req.rewind_read = FALSE;
+  Curl_client_reset(data);
   Curl_headers_cleanup(data);
   return result;
 }

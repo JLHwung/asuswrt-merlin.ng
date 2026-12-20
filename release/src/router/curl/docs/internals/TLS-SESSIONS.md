@@ -41,14 +41,14 @@ we got from a TLSv1.3 session, although we are talking to the
 same host.
 
 Internally, we call this name a `ssl_peer_key`. It is a printable
-string that carries hostname and port and any non-default TLS
+string that carries the scheme, hostname and port and any non-default TLS
 parameters involved in the connection.
 
 Examples:
-- `curl.se:443:CA-/etc/ssl/cert.pem:IMPL-GnuTLS/3.8.7` is a peer key for
+- `https:curl.se:443:KEY-BP817-1:CA-/etc/ssl/cert.pem:IMPL-GnuTLS/3.8.7` is a peer key for
    a connection to `curl.se:443` using `/etc/ssl/cert.pem` as CA
    trust anchors and GnuTLS/3.8.7 as TLS backend.
-- `curl.se:443:TLSVER-6-6:CA-/etc/ssl/cert.pem:IMPL-GnuTLS/3.8.7` is the
+- `https:curl.se:443:KEY-BP817-1:TLSVER-6-6:CA-/etc/ssl/cert.pem:IMPL-GnuTLS/3.8.7` is the
    same as the previous, except it is configured to use TLSv1.2 as
    min and max versions.
 

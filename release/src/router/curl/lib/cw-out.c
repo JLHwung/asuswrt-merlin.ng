@@ -106,6 +106,7 @@ struct cw_out_ctx {
   struct cw_out_buf *buf;
   BIT(paused);
   BIT(errored);
+  BIT(flushing); /* inside cw_out_flush_chain() */
 };
 
 static CURLcode cw_out_write(struct Curl_easy *data,
@@ -171,8 +172,14 @@ static void cw_get_writefunc(struct Curl_easy *data, cw_out_type otype,
   switch(otype) {
   case CW_OUT_BODY:
   case CW_OUT_BODY_0LEN:
-    *pwcb = data->set.fwrite_func;
-    *pwcb_data = data->set.out;
+    if(Curl_ftp_listmode(data)) {
+      *pwcb = Curl_ftp_parselist;
+      *pwcb_data = data;
+    }
+    else {
+      *pwcb = data->set.fwrite_func;
+      *pwcb_data = data->set.out;
+    }
     *pmax_write = CURL_MAX_WRITE_SIZE;
     /* if we ever want buffering of BODY output, we can set `min_write`
      * the preferred size. The default should always be to pass data
@@ -222,8 +229,8 @@ static CURLcode cw_out_cb_write(struct cw_out_ctx *ctx,
       return CURLE_WRITE_ERROR;
     }
     ctx->paused = TRUE;
-    CURL_TRC_WRITE(data, "[OUT] PAUSE requested by client");
     result = Curl_xfer_pause_recv(data, TRUE);
+    CURL_TRC_WRITE(data, "[OUT] PAUSE requested by client");
     return result ? result : CURLE_AGAIN;
   }
   else if(CURL_WRITEFUNC_ERROR == nwritten) {
@@ -320,10 +327,10 @@ static CURLcode cw_out_buf_flush(struct cw_out_ctx *ctx,
   return result;
 }
 
-static CURLcode cw_out_flush_chain(struct cw_out_ctx *ctx,
-                                   struct Curl_easy *data,
-                                   struct cw_out_buf **pcwbuf,
-                                   bool flush_all)
+static CURLcode cw_out_flush_chain_do(struct cw_out_ctx *ctx,
+                                      struct Curl_easy *data,
+                                      struct cw_out_buf **pcwbuf,
+                                      bool flush_all)
 {
   struct cw_out_buf *cwbuf = *pcwbuf;
   CURLcode result;
@@ -338,13 +345,14 @@ static CURLcode cw_out_flush_chain(struct cw_out_ctx *ctx,
     struct cw_out_buf **plast = &cwbuf->next;
     while((*plast)->next)
       plast = &(*plast)->next;
-    result = cw_out_flush_chain(ctx, data, plast, flush_all);
+    result = cw_out_flush_chain_do(ctx, data, plast, flush_all);
     if(result)
       return result;
     if(*plast) {
-      /* could not write last, paused again? */
-      DEBUGASSERT(ctx->paused);
-      return CURLE_OK;
+      /* could not write last: paused again, or a callback unpaused the
+         transfer in the meantime. Check which. */
+      if(ctx->paused)
+        return CURLE_OK;
     }
   }
 
@@ -356,6 +364,25 @@ static CURLcode cw_out_flush_chain(struct cw_out_ctx *ctx,
     *pcwbuf = NULL;
   }
   return CURLE_OK;
+}
+
+static CURLcode cw_out_flush_chain(struct cw_out_ctx *ctx,
+                                   struct Curl_easy *data,
+                                   struct cw_out_buf **pcwbuf,
+                                   bool flush_all)
+{
+  CURLcode result;
+
+  /* A callback invoked while we write (the debug callback, for example)
+     may call curl_easy_pause() to unpause, which flushes again. The running
+     flush holds a pointer to the buffer it writes, so a nested call must
+     leave the chain alone. The outer loop notices the unpause. */
+  if(ctx->flushing)
+    return CURLE_OK;
+  ctx->flushing = TRUE;
+  result = cw_out_flush_chain_do(ctx, data, pcwbuf, flush_all);
+  ctx->flushing = FALSE;
+  return result;
 }
 
 static CURLcode cw_out_append(struct cw_out_ctx *ctx,
