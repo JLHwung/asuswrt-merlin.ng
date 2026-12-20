@@ -83,3 +83,5 @@ missing
 python/Makefile.in
 python/tests/Makefile.in
 xstc/Makefile.in
+config.h.in~
+libxml2-config.cmake
