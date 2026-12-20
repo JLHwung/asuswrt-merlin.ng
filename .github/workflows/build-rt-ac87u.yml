@@ -29,7 +29,7 @@ jobs:
           df -h /
 
       - name: Check out the firmware source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: src
           fetch-depth: 1
@@ -66,7 +66,7 @@ jobs:
           sha256sum RT-AC87U_*.trx | tee sha256sum.txt
 
       - name: Upload the image
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rt-ac87u-firmware
           path: dist/
@@ -80,7 +80,7 @@ jobs:
       contents: write
     steps:
       - name: Download the image
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: rt-ac87u-firmware
           path: dist
