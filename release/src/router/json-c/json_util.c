@@ -191,7 +191,7 @@ int json_parse_int64(const char *buf, int64_t *retval)
 	}
 
 	// Skip leading spaces
-	while (isspace((int)*buf) && *buf)
+	while (isspace((unsigned char)*buf) && *buf)
 		buf++;
 
 	errno = 0; // sscanf won't always set errno, so initialize
@@ -242,7 +242,7 @@ int json_parse_int64(const char *buf, int64_t *retval)
 		if (orig_has_neg != recheck_has_neg ||
 		    strncmp(buf_sig_digits, buf_cmp_start, strlen(buf_cmp_start)) != 0 ||
 			((int)strlen(buf_sig_digits) != buf_cmp_len &&
-			 isdigit((int)buf_sig_digits[buf_cmp_len])
+			 isdigit((unsigned char)buf_sig_digits[buf_cmp_len])
 		    )
 		   )
 		{
