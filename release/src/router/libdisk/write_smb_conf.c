@@ -422,6 +422,9 @@ int main(int argc, char *argv[])
                 fprintf(fp, "min protocol = SMB2\n");
 
 	fprintf(fp, "smb encrypt = disabled\n");
+	/* CVE-2021-44141, defence in depth for CVE-2017-2619/CVE-2021-43566:
+	 * do not let SMB1 clients create or query symlinks via unix extensions */
+	fprintf(fp, "unix extensions = no\n");
 	fprintf(fp, "min receivefile size = 16384\n");
 	fprintf(fp, "passdb backend = smbpasswd\n");
 	fprintf(fp, "smb passwd file = /etc/samba/smbpasswd\n");

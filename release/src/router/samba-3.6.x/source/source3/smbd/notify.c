@@ -181,6 +181,14 @@ NTSTATUS change_notify_create(struct files_struct *fsp, uint32 filter,
 	struct notify_entry e;
 	NTSTATUS status;
 
+	/*
+	 * Setting a changenotify needs READ/LIST access
+	 * on the directory handle. CVE-2020-14318.
+	 */
+	if (!(fsp->access_mask & SEC_DIR_LIST)) {
+		return NT_STATUS_ACCESS_DENIED;
+	}
+
 	SMB_ASSERT(fsp->notify == NULL);
 
 	if (!(fsp->notify = TALLOC_ZERO_P(NULL, struct notify_change_buf))) {
