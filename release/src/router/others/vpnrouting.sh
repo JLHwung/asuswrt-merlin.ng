@@ -4,7 +4,8 @@ PARAM=$*
 if [ "$PARAM" == "" ]
 then
 	# Add paramaters equivalent to those passed for up command
-	PARAM="$dev $tun_mtu $link_mtu $ifconfig_local $ifconfig_remote"
+	# OpenVPN 2.6 no longer exports link_mtu; keep the positional layout
+	PARAM="$dev $tun_mtu ${link_mtu:-0} $ifconfig_local $ifconfig_remote"
 fi
 
 my_logger(){

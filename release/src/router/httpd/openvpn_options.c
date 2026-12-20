@@ -600,7 +600,7 @@ add_option (char *p[], int line, int unit)
 			nvram_pf_set(prefix, "comp", "no");
 		}
 	}
-	else if (streq (p[0], "ncp-ciphers") && p[1])
+	else if ((streq (p[0], "ncp-ciphers") || streq (p[0], "data-ciphers")) && p[1])
 	{
 		nvram_pf_set(prefix, "ncp_ciphers", p[1]);
 		if (nvram_pf_get_int(prefix, "ncp_enable") == 0)
@@ -609,6 +609,12 @@ add_option (char *p[], int line, int unit)
 	else if (streq (p[0], "ncp-disable"))
 	{
 		nvram_pf_set(prefix, "ncp_enable", "0");
+	}
+	else if (streq (p[0], "data-ciphers-fallback") && p[1])
+	{
+		nvram_pf_set(prefix, "cipher", p[1]);
+		if (nvram_pf_get_int(prefix, "ncp_enable") != 0)
+			nvram_pf_set(prefix, "ncp_enable", "1");	// Enable with fallback
 	}
 	else if (streq (p[0], "redirect-gateway") && (!p[1] || streq (p[1], "def1")))	// Only handle if default GW
 	{
@@ -623,6 +629,10 @@ add_option (char *p[], int line, int unit)
 			|| streq (p[0], "persist-tun")
 			|| streq (p[0], "user")
 			|| streq (p[0], "group")
+			// Removed in OpenVPN 2.5/2.6, would stop the client from starting
+			|| streq (p[0], "keysize")
+			|| streq (p[0], "key-method")
+			|| streq (p[0], "no-iv")
 		) {
 			;//ignore
 		}

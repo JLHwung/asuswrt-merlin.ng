@@ -223,23 +223,31 @@ void start_ovpn_client(int clientNum)
 		} else if (!strcmp(buffer2, "no")) {
 			fprintf(fp, "compress\n");      // Disable, but can be overriden
 		}
+	} else {
+		// OpenVPN 2.6 defaults to allow-compression no and refuses servers
+		// that push compression; keep accepting it like 2.4 did, but
+		// never compress outgoing packets.
+		fprintf(fp, "allow-compression asym\n");
 	}
 
+	strlcpy(buffer, nvram_pf_safe_get(prefix, "cipher"), sizeof(buffer));
 	if ( cryptMode == TLS ) {
+		// OpenVPN 2.6 removed ncp-disable and ignores --cipher in TLS mode
 		nvi = nvram_pf_get_int(prefix, "ncp_enable");
 		strlcpy(buffer2, nvram_pf_safe_get(prefix, "ncp_ciphers"), sizeof (buffer2));
 		if ((nvi > 0) && (buffer2[0] != '\0')) {
-			fprintf(fp, "ncp-ciphers %s\n", buffer2);
+			fprintf(fp, "data-ciphers %s\n", buffer2);
+			if ((nvi == 1) && strcmp(buffer, "default"))
+				fprintf(fp, "data-ciphers-fallback %s\n", buffer);
 		} else {
-			nvi = 0;
-			fprintf(fp, "ncp-disable\n");
+			// No negotiation: only accept the configured cipher
+			// (BF-CBC was the 2.4 default)
+			if (!strcmp(buffer, "default"))
+				strlcpy(buffer, "BF-CBC", sizeof(buffer));
+			fprintf(fp, "data-ciphers %s\n", buffer);
+			fprintf(fp, "data-ciphers-fallback %s\n", buffer);
 		}
 	} else {
-		nvi = 0;
-	}
-
-	if (nvi != 2) {
-		strlcpy(buffer, nvram_pf_safe_get(prefix, "cipher"), sizeof(buffer));
 		if ( strcmp(buffer,"default") )
 			fprintf(fp, "cipher %s\n", buffer);
 	}
@@ -796,21 +804,31 @@ void start_ovpn_server(int serverNum)
 	fprintf(fp, "txqueuelen 1000\n");
 
 	//cipher
+	strlcpy(buffer, nvram_pf_safe_get(prefix, "cipher"), sizeof (buffer));
 	if ( cryptMode == TLS ) {
+		// OpenVPN 2.6 removed ncp-disable and ignores --cipher in TLS mode.
+		// The exported client file keeps ncp-ciphers/cipher for 2.4 clients
+		// (2.5+ read ncp-ciphers as data-ciphers).
 		nvi = nvram_pf_get_int(prefix, "ncp_enable");
 		strlcpy(buffer2, nvram_pf_safe_get(prefix, "ncp_ciphers"), sizeof (buffer2));
 		if ((nvi > 0) && (buffer2[0] != '\0')) {
-			fprintf(fp, "ncp-ciphers %s\n", buffer2);
+			fprintf(fp, "data-ciphers %s\n", buffer2);
 			fprintf(fp_client, "ncp-ciphers %s\n", buffer2);
+			if ((nvi == 1) && strcmp(buffer, "default")) {
+				fprintf(fp, "data-ciphers-fallback %s\n", buffer);
+				fprintf(fp_client, "cipher %s\n", buffer);
+			}
 		} else {
-			nvi = 0;
-			fprintf(fp, "ncp-disable\n");
+			// No negotiation: only accept the configured cipher
+			// (BF-CBC was the 2.4 default)
+			if (!strcmp(buffer, "default"))
+				strlcpy(buffer, "BF-CBC", sizeof(buffer));
+			fprintf(fp, "data-ciphers %s\n", buffer);
+			fprintf(fp, "data-ciphers-fallback %s\n", buffer);
+			fprintf(fp_client, "ncp-ciphers %s\n", buffer);
+			fprintf(fp_client, "cipher %s\n", buffer);
 		}
 	} else {
-		nvi = 0;
-	}
-	if (nvi != 2) {
-		strlcpy(buffer, nvram_pf_safe_get(prefix, "cipher"), sizeof (buffer));
 		if ( strcmp(buffer, "default") ) {
 			fprintf(fp, "cipher %s\n", buffer);
 			fprintf(fp_client, "cipher %s\n", buffer);
@@ -838,7 +856,9 @@ void start_ovpn_server(int serverNum)
 			fprintf(fp_client, "comp-lzo adaptive\n");
 		} else if (!strcmp(buffer, "no")) {
 			fprintf(fp, "compress\n");	// Disable, but client can override if desired
-			fprintf(fp_client, "comp-lzo no\n");
+			// Must match the server's "compress" stub framing
+			// ("comp-lzo no" uses a different framing byte layout)
+			fprintf(fp_client, "compress\n");
 		}
 	}
 
@@ -1289,7 +1309,7 @@ void start_ovpn_server(int serverNum)
 		else
 		{	//generate openvpn static key
 			sprintf(buffer, "/etc/openvpn/server%d/static.key", serverNum);
-			eval("openvpn", "--genkey", "--secret", buffer);
+			eval("openvpn", "--genkey", "secret", buffer);
 			sleep(2);
 			set_ovpn_key(OVPN_TYPE_SERVER, serverNum, OVPN_SERVER_STATIC, NULL, buffer);
 		}

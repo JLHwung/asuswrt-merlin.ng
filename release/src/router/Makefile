@@ -1104,6 +1104,8 @@ obj-$(RTCONFIG_QUAGGA) += quagga
 #obj-$(RTCONFIG_IPP2P) += ipp2p
 obj-$(RTCONFIG_LZO) += lzo
 obj-$(RTCONFIG_OPENVPN) += openpam
+obj-$(RTCONFIG_OPENVPN) += lz4
+obj-$(RTCONFIG_OPENVPN) += libcap-ng
 obj-$(RTCONFIG_OPENVPN) += openvpn
 
 obj-$(CONFIG_LINUX26) += hotplug2
@@ -5070,18 +5072,57 @@ openpam-clean:
 	[ ! -f openpam/Makefile ] || $(MAKE) -C openpam distclean
 	@rm -f openpam/Makefile
 
-openvpn: shared $(OPENSSLDIR) lzo openpam zlib openvpn/Makefile
+# lz4 and libcap-ng are only used by openvpn: build static libraries,
+# nothing to install
+lz4:
+	$(MAKE) -C lz4/lib liblz4.a CC=$(CC) AR=$(AR) \
+		CFLAGS="-O3 -Wall $(EXTRACFLAGS) -ffunction-sections -fdata-sections"
+
+lz4-clean:
+	-@$(MAKE) -C lz4/lib clean
+
+lz4-install:
+	@true
+
+# no -ffunction-sections/-fdata-sections: gcc 4.5 fails on its __thread
+# variable ("__emutls_t.m causes a section type conflict")
+libcap-ng/stamp-h1:
+	cd libcap-ng && \
+	CFLAGS="-O3 -Wall $(EXTRACFLAGS)" $(CONFIGURE) --prefix=/usr --libdir=/usr/lib \
+		--disable-shared --enable-static --without-python --without-python3
+	touch $@
+
+libcap-ng: libcap-ng/stamp-h1
+	$(MAKE) -C libcap-ng/src libcap-ng.la
+
+libcap-ng-clean:
+	-@[ ! -f libcap-ng/Makefile ] || $(MAKE) -C libcap-ng distclean
+	@rm -f libcap-ng/stamp-h1
+
+libcap-ng-install:
+	@true
+
+openvpn: shared $(OPENSSLDIR) lzo lz4 libcap-ng openpam zlib openvpn/Makefile
 	$(MAKE) -C $@ $(PARALLEL_BUILD)
 
 openvpn/Makefile:
-	( cd openvpn ; ./autogen.sh && OPENSSL_CFLAGS="-I$(TOP)/$(OPENSSLDIR)/include" \
+	( cd openvpn ; ./autogen.sh && \
+		OPENSSL_CFLAGS="-I$(TOP)/$(OPENSSLDIR)/include" \
 		OPENSSL_LIBS="-L$(TOP)/$(OPENSSLDIR) -lcrypto -lssl" \
-		CFLAGS="-O3 -Wall $(EXTRACFLAGS) -ffunction-sections -fdata-sections $(if $(RTCONFIG_BCMARM),-I$(SRCBASE)/shared/bcmwifi/include)" \
-		LDFLAGS="$(EXTRALDFLAGS) -L$(TOP)/nvram$(BCMEX)${EX7} ${EXTRA_NV_LDFLAGS} -lnvram -L$(TOP)/shared -lshared $(if $(RTCONFIG_QTN),-L$(TOP)/libqcsapi_client -lqcsapi_client) -L$(TOP)/zlib -lz -lpthread -ldl -L$(TOP)/lzo/src/.libs -L$(TOP)/openpam/lib/libpam/.libs -ffunction-sections -fdata-sections -Wl,--gc-sections" \
-		CPPFLAGS="-I$(TOP)/lzo/include -I$(TOP)/$(OPENSSLDIR)/include  -I$(TOP)/openpam/include -I$(TOP)/shared -I$(SRCBASE)/include" \
+		LZO_CFLAGS="-I$(TOP)/lzo/include" \
+		LZO_LIBS="-L$(TOP)/lzo/src/.libs -llzo2" \
+		LZ4_CFLAGS="-I$(TOP)/lz4/lib" \
+		LZ4_LIBS="-L$(TOP)/lz4/lib -llz4" \
+		LIBCAPNG_CFLAGS="-I$(TOP)/libcap-ng/src" \
+		LIBCAPNG_LIBS="-L$(TOP)/libcap-ng/src/.libs -lcap-ng" \
+		LIBPAM_CFLAGS="-I$(TOP)/openpam/include" \
+		LIBPAM_LIBS="-L$(TOP)/openpam/lib/libpam/.libs -lpam" \
+		CFLAGS="-O3 -Wall $(EXTRACFLAGS) -ffunction-sections -fdata-sections -std=gnu99 -DASUSWRT" \
+		LDFLAGS="$(EXTRALDFLAGS) -L$(TOP)/zlib -lz -lpthread -ldl -ffunction-sections -fdata-sections -Wl,--gc-sections" \
 		IPROUTE="$(if $(RTCONFIG_HND_ROUTER),/bin/ip,/usr/sbin/ip)" IFCONFIG="/sbin/ifconfig" ROUTE="/sbin/route" \
 		$(CONFIGURE) --prefix=/usr --bindir=/usr/sbin --libdir=/usr/lib \
-			--disable-debug --enable-management --enable-plugin-auth-pam --enable-iproute2 \
+			--disable-debug --enable-management --disable-dco \
+			--enable-plugin-auth-pam --enable-iproute2 \
 			ac_cv_lib_resolv_gethostbyname=no \
 	)
 
