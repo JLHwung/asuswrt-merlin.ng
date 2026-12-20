@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "config.h"
 #include "sql.h"
 #include "upnpglobalvars.h"
 #include "log.h"

@@ -1,3 +1,13 @@
 *.o
-minidlna
-osver.h
+.deps/
+Makefile
+config.h
+config.log
+config.status
+stamp-h1
+minidlnad
+testupnpdescgen
+po/Makefile
+po/POTFILES
+po/*.gmo
+po/stamp-po

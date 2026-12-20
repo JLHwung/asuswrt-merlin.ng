@@ -29,7 +29,13 @@
 #ifndef __UPNPDESCSTRINGS_H__
 #define __UPNPDESCSTRINGS_H__
 
-/* strings used in the root device xml description */
+/* strings used in the root device xml description (Asus 1.2.1 values);
+ * they replace the defaults that configure writes to config.h */
+#undef ROOTDEV_MANUFACTURERURL
+#undef ROOTDEV_MANUFACTURER
+#undef ROOTDEV_MODELNAME
+#undef ROOTDEV_MODELDESCRIPTION
+#undef ROOTDEV_MODELURL
 #define ROOTDEV_MANUFACTURERURL		"http://www.asus.com/"
 #define ROOTDEV_MANUFACTURER		"ASUSTeK Computer Inc."
 #define ROOTDEV_MODELNAME		"Windows Media Connect compatible"

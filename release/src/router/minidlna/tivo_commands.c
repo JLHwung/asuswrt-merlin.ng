@@ -24,6 +24,7 @@
 #include <time.h>
 #include <sys/stat.h>
 
+#include "event.h"
 #include "tivo_utils.h"
 #include "upnpglobalvars.h"
 #include "upnphttp.h"
@@ -320,6 +321,22 @@ SendItemDetails(struct upnphttp *h, int64_t item)
 	SendResp_upnphttp(h);
 }
 
+/* Bounded strcat for the fixed-size SQL fragments built in SendContainer().
+ * The sort order and filter come from the request (CVE-2023-47430):
+ * on overflow, leave dst unchanged and set *overflow. */
+static void
+tivo_strcat(char *dst, size_t size, const char *src, int *overflow)
+{
+	size_t len = strlen(dst), slen = strlen(src);
+
+	if (len + slen >= size)
+	{
+		*overflow = 1;
+		return;
+	}
+	memcpy(dst + len, src, slen + 1);
+}
+
 static void
 SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemCount, char *anchorItem,
               int anchorOffset, int recurse, char *sortOrder, char *filter, unsigned long int randomSeed)
@@ -337,6 +354,7 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 	struct string_s str;
 	int totalMatches = 0;
 	int i, ret;
+	int overflow = 0;
 	memset(&args, 0, sizeof(args));
 	memset(&str, 0, sizeof(str));
 
@@ -434,8 +452,8 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 				}
 				if( strcasecmp(item, "Type") == 0 )
 				{
-					strcat(order, "CLASS");
-					strcat(order2, "CLASS");
+					tivo_strcat(order, sizeof(order), "CLASS", &overflow);
+					tivo_strcat(order2, sizeof(order2), "CLASS", &overflow);
 				}
 				else if( strcasecmp(item, "Title") == 0 )
 				{
@@ -444,29 +462,29 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 					{
 						if( !title_state )
 						{
-							strcat(order, "DISC");
-							strcat(order2, "DISC");
+							tivo_strcat(order, sizeof(order), "DISC", &overflow);
+							tivo_strcat(order2, sizeof(order2), "DISC", &overflow);
 							title_state = 1;
 						}
 						else
 						{
-							strcat(order, "TRACK");
-							strcat(order2, "TRACK");
+							tivo_strcat(order, sizeof(order), "TRACK", &overflow);
+							tivo_strcat(order2, sizeof(order2), "TRACK", &overflow);
 							title_state = 2;
 						}
 					}
 					else
 					{
-						strcat(order, "TITLE");
-						strcat(order2, "TITLE");
+						tivo_strcat(order, sizeof(order), "TITLE", &overflow);
+						tivo_strcat(order2, sizeof(order2), "TITLE", &overflow);
 						title_state = -1;
 					}
 				}
 				else if( strcasecmp(item, "CreationDate") == 0 ||
 				         strcasecmp(item, "CaptureDate") == 0 )
 				{
-					strcat(order, "DATE");
-					strcat(order2, "DATE");
+					tivo_strcat(order, sizeof(order), "DATE", &overflow);
+					tivo_strcat(order2, sizeof(order2), "DATE", &overflow);
 				}
 				else
 				{
@@ -476,43 +494,47 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 
 				if( reverse )
 				{
-					strcat(order, " DESC");
+					tivo_strcat(order, sizeof(order), " DESC", &overflow);
 					if( itemCount >= 0 )
-						strcat(order2, " DESC");
+						tivo_strcat(order2, sizeof(order2), " DESC", &overflow);
 					else
-						strcat(order2, " ASC");
+						tivo_strcat(order2, sizeof(order2), " ASC", &overflow);
 				}
 				else
 				{
-					strcat(order, " ASC");
+					tivo_strcat(order, sizeof(order), " ASC", &overflow);
 					if( itemCount >= 0 )
-						strcat(order2, " ASC");
+						tivo_strcat(order2, sizeof(order2), " ASC", &overflow);
 					else
-						strcat(order2, " DESC");
+						tivo_strcat(order2, sizeof(order2), " DESC", &overflow);
 				}
-				strcat(order, ", ");
-				strcat(order2, ", ");
+				tivo_strcat(order, sizeof(order), ", ", &overflow);
+				tivo_strcat(order2, sizeof(order2), ", ", &overflow);
 				unhandled_order:
 				if( title_state <= 0 )
 					item = strtok_r(NULL, ",", &saveptr);
 			}
 			if( title_state != -1 )
 			{
-				strcat(order, "TITLE ASC, ");
+				tivo_strcat(order, sizeof(order), "TITLE ASC, ", &overflow);
 				if( itemCount >= 0 )
-					strcat(order2, "TITLE ASC, ");
+					tivo_strcat(order2, sizeof(order2), "TITLE ASC, ", &overflow);
 				else
-					strcat(order2, "TITLE DESC, ");
+					tivo_strcat(order2, sizeof(order2), "TITLE DESC, ", &overflow);
 			}
-			strcat(order, "DETAIL_ID ASC");
+			tivo_strcat(order, sizeof(order), "DETAIL_ID ASC", &overflow);
 			if( itemCount >= 0 )
-				strcat(order2, "DETAIL_ID ASC");
+				tivo_strcat(order2, sizeof(order2), "DETAIL_ID ASC", &overflow);
 			else
-				strcat(order2, "DETAIL_ID DESC");
+				tivo_strcat(order2, sizeof(order2), "DETAIL_ID DESC", &overflow);
 		}
 	}
-	else
+
+	if( !sortOrder || overflow )
 	{
+		if( overflow )
+			DPRINTF(E_WARN, L_TIVO, "SortOrder too long, using the default order\n");
+		overflow = 0;
 		sprintf(order, "CLASS, NAME, DETAIL_ID");
 		if( itemCount < 0 )
 			sprintf(order2, "CLASS DESC, NAME DESC, DETAIL_ID DESC");
@@ -527,24 +549,24 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 		{
 			if( i )
 			{
-				strcat(myfilter, " or ");
+				tivo_strcat(myfilter, sizeof(myfilter), " or ", &overflow);
 			}
 			if( (strcasecmp(item, "x-container/folder") == 0) ||
 			    (strncasecmp(item, "x-tivo-container/", 17) == 0) )
 			{
-				strcat(myfilter, "CLASS glob 'container*'");
+				tivo_strcat(myfilter, sizeof(myfilter), "CLASS glob 'container*'", &overflow);
 			}
 			else if( strncasecmp(item, "image", 5) == 0 )
 			{
-				strcat(myfilter, "MIME = 'image/jpeg'");
+				tivo_strcat(myfilter, sizeof(myfilter), "MIME = 'image/jpeg'", &overflow);
 			}
 			else if( strncasecmp(item, "audio", 5) == 0 )
 			{
-				strcat(myfilter, "MIME = 'audio/mpeg'");
+				tivo_strcat(myfilter, sizeof(myfilter), "MIME = 'audio/mpeg'", &overflow);
 			}
 			else if( strncasecmp(item, "video", 5) == 0 )
 			{
-				strcat(myfilter, "MIME in ('video/mpeg', 'video/x-tivo-mpeg', 'video/x-tivo-mpeg-ts')");
+				tivo_strcat(myfilter, sizeof(myfilter), "MIME in ('video/mpeg', 'video/x-tivo-mpeg', 'video/x-tivo-mpeg-ts')", &overflow);
 			}
 			else
 			{
@@ -552,15 +574,18 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 				if( i )
 				{
 					ret = strlen(myfilter);
-					myfilter[ret-4] = '\0';
+					if( ret >= 4 && strcmp(myfilter + ret - 4, " or ") == 0 )
+						myfilter[ret-4] = '\0';
 				}
 				i--;
 			}
 			item = strtok_r(NULL, ",", &saveptr);
 		}
 	}
-	else
+	if( !filter || overflow )
 	{
+		if( overflow )
+			DPRINTF(E_WARN, L_TIVO, "Filter too long, using the default filter\n");
 		strcpy(myfilter, "MIME in ('image/jpeg', 'audio/mpeg', 'video/mpeg', 'video/x-tivo-mpeg', 'video/x-tivo-mpeg-ts') or CLASS glob 'container*'");
 	}
 
@@ -634,17 +659,21 @@ SendContainer(struct upnphttp *h, const char *objectID, int itemStart, int itemC
 	}
 	strcatf(&str, "</TiVoContainer>");
 
-	ret = sprintf(str_buf, "<?xml version='1.0' encoding='UTF-8' ?>\n"
+	ret = snprintf(str_buf, sizeof(str_buf), "<?xml version='1.0' encoding='UTF-8' ?>\n"
 			       "<TiVoContainer>"
 	                         "<Details>"
 	                           "<ContentType>x-container/tivo-%s</ContentType>"
 	                           "<SourceFormat>x-container/folder</SourceFormat>"
 	                           "<TotalItems>%d</TotalItems>"
-	                           "<Title>%s</Title>"
+	                           "<Title>%.512s</Title>"
 	                         "</Details>"
 	                         "<ItemStart>%d</ItemStart>"
 	                         "<ItemCount>%d</ItemCount>",
 	                         type, totalMatches, title, args.start, args.returned);
+	if( ret < 0 )
+		ret = 0;
+	else if( ret >= (int)sizeof(str_buf) )
+		ret = sizeof(str_buf) - 1;
 	str.data -= ret;
 	memcpy(str.data, &str_buf, ret);
 	str.size = str.off+ret;
