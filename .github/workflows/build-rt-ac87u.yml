@@ -1,0 +1,101 @@
+name: Build RT-AC87U firmware
+
+# Push a 384.13_* tag to build the firmware and publish it as a GitHub
+# release; run it by hand to only build it (the image is kept as a workflow
+# artifact).
+on:
+  push:
+    tags:
+      - "384.13_*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Asuswrt-Merlin/am-toolchains, pinned: the build uses
+  # brcm-arm-sdk/hndtools-arm-linux-2.6.36-uclibc-4.5.3 from it.
+  AM_TOOLCHAINS_COMMIT: 534d20bd56e90838e4aeeacfcd9cb80199545ac1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Check out the firmware source
+        uses: actions/checkout@v4
+        with:
+          path: src
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            release/src
+            release/src-rt
+            release/src-rt-6.x.4708
+            tools
+
+      - name: Check out the toolchain
+        run: |
+          git init -q am-toolchains
+          cd am-toolchains
+          git remote add origin https://github.com/Asuswrt-Merlin/am-toolchains.git
+          git sparse-checkout set --cone brcm-arm-sdk/hndtools-arm-linux-2.6.36-uclibc-4.5.3
+          git fetch -q --depth 1 --filter=blob:none origin "$AM_TOOLCHAINS_COMMIT"
+          git checkout -q FETCH_HEAD
+
+      - name: Build
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            ubuntu:20.04 bash /work/src/.github/scripts/build-rt-ac87u.sh
+
+      - name: Collect the image
+        run: |
+          mkdir dist
+          cp src/release/src-rt-6.x.4708/image/RT-AC87U_*.trx dist/
+          cd dist
+          sha256sum RT-AC87U_*.trx | tee sha256sum.txt
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: rt-ac87u-firmware
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the image
+        uses: actions/download-artifact@v4
+        with:
+          name: rt-ac87u-firmware
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          Unofficial build of Asuswrt-Merlin ${GITHUB_REF_NAME} for the
+          RT-AC87U and RT-AC87R, built from ${GITHUB_SHA}. It is not
+          published or supported by the Asuswrt-Merlin project.
+
+          Check the image against sha256sum.txt before flashing it.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "RT-AC87U ${GITHUB_REF_NAME}" --notes-file notes.md
