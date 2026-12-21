@@ -50,6 +50,9 @@ useradd -o -m -u "$HOST_UID" -g "$HOST_GID" builder
 su builder -c '
 	set -e
 	export PATH=$PATH:/opt/brcm-arm/bin
+	# LnxDictPrep writes www/Lang_Hdr.txt through the C library: in the
+	# default C locale of the container every non-ASCII language name becomes "?".
+	export LANG=C.UTF-8 LC_ALL=C.UTF-8
 	cd /work/src/release/src-rt-6.x.4708
 	make rt-ac87u
 '
