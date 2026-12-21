@@ -11,7 +11,11 @@ Checks, failing the job when one goes wrong:
   them. Symbols that were already unresolved in the previous image (for
   example plugin symbols that the loading program provides) are ignored;
 - program versions: each program in PROGRAMS must run under qemu-arm and
-  print its version.
+  print its version;
+- web UI language names: www/Lang_Hdr.txt must be UTF-8 and no name may
+  contain "?", which is what a build outside a UTF-8 locale writes for
+  each non-ASCII character. This one does not compare with the previous
+  image, which may have the same fault.
 
 Writes a Markdown report to $GITHUB_STEP_SUMMARY (or stdout).
 
@@ -213,6 +217,31 @@ class Image:
         return result
 
 
+def check_language_names(image):
+    """Return the problems in the language menu names of www/Lang_Hdr.txt."""
+    rel = "www/Lang_Hdr.txt"
+    full = image.path(rel)
+    if not full or not os.path.isfile(full):
+        return [f"{rel}: missing"], 0
+    with open(full, "rb") as f:
+        data = f.read()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        return [f"{rel}: not UTF-8 ({e})"], 0
+    problems, count = [], 0
+    for line in text.splitlines():
+        key, sep, name = line.partition("=")
+        if not (sep and key.startswith("LANG_")):
+            continue
+        count += 1
+        if not name.strip() or "?" in name:
+            problems.append(f"{rel}: {key} is {name!r}")
+    if not count:
+        problems.append(f"{rel}: no LANG_ entries")
+    return problems, count
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--new", required=True, help="image to test")
@@ -267,6 +296,12 @@ def main():
                 report.append("```diff")
                 report += [f"- {r}" for r in removed] + [f"+ {a}" for a in added]
                 report.append("```\n")
+
+        # Web UI
+        lang_problems, lang_count = check_language_names(new)
+        failures += lang_problems
+        report.append(f"### Web UI language names\n\n{lang_count} names in www/Lang_Hdr.txt, "
+                      f"{len(lang_problems)} problems.\n")
 
         # Linking
         nu = new.check_linking()
