@@ -55,6 +55,7 @@ extern void add_input_randomness(unsigned int type, unsigned int code,
 extern void add_interrupt_randomness(int irq);
 
 extern void get_random_bytes(void *buf, int nbytes);
+extern int random_int_secret_init(void);
 void generate_random_uuid(unsigned char uuid_out[16]);
 
 #ifndef MODULE
