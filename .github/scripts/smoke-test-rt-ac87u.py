@@ -48,7 +48,6 @@ PROGRAMS = [
     ("netatalk", ["usr/sbin/afpd", "-V"], r"afpd (\d\S*)"),
     ("MiniDLNA", ["usr/sbin/minidlna", "-V"], r"Version (\S+)"),
     ("SQLite", ["usr/sbin/sqlite3", "-version"], r"^(3\.\S+)"),
-    ("lighttpd", ["usr/sbin/lighttpd", "-v"], r"lighttpd/(\S+)"),
     ("Net-SNMP", ["usr/sbin/snmpd", "-v"], r"NET-SNMP version:\s+(\S+)"),
     ("iptables", ["usr/sbin/iptables", "--version"], r"iptables v(\S+)"),
     ("e2fsprogs", ["usr/sbin/e2fsck", "-V"], r"e2fsck (\S+)"),
@@ -288,7 +287,8 @@ def main():
             for r in removed:
                 m = LIB_RE.match(r)
                 renamed = m and any(f.startswith(m.group(1)) for f in new.files)
-                if r not in allowed and not renamed:
+                in_allowed_dir = any(d.endswith("/") and (r + "/").startswith(d) for d in allowed)
+                if r not in allowed and not in_allowed_dir and not renamed:
                     bad.append(r)
             failures += [f"file removed: {r}" for r in bad]
             report.append(f"### Files\n\n{len(new.files)} entries, {len(added)} added, {len(removed)} removed.\n")

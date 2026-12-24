@@ -1,8 +1,63 @@
 # Paths that may disappear from the root file system compared with the
 # previous release, one per line; checked by smoke-test-rt-ac87u.py.
+# A path that ends in / covers the directory and everything in it.
 # A shared library replaced by another version of the same soname needs
 # no entry. Old entries are harmless once a release no longer has them.
 /rom/etc/ssl/certs/letsencrypt.pem # acme.sh 3.1.8 update (384.13_14): expired DST Root CA X3 (2021-09-30), read by nothing
 /rom/etc/ssl/certs/DST_Root_CA_X3.pem # acme.sh 3.1.8 update (384.13_14): same expired DST Root CA X3, shipped by the rom/ tar copy
 /etc/ssl/certs/letsencrypt.pem # runtime path of /rom/etc/ssl/certs/letsencrypt.pem (etc -> tmp/etc, filled from /rom/etc)
 /etc/ssl/certs/DST_Root_CA_X3.pem # runtime path of /rom/etc/ssl/certs/DST_Root_CA_X3.pem
+# AiCloud disabled (384.13_16)
+/sbin/write_webdav_conf # AiCloud
+/usr/lib/liblightsql.so # library only AiCloud used
+/usr/lib/libneon.so # library only AiCloud used
+/usr/lib/libneon.so.27 # library only AiCloud used
+/usr/lib/libneon.so.27.3.2 # library only AiCloud used
+/usr/lib/libpcre.so # library only AiCloud used
+/usr/lib/libpcre.so.1 # library only AiCloud used
+/usr/lib/libpcre.so.1.2.13 # library only AiCloud used
+/usr/lib/libpcreposix.so # library only AiCloud used
+/usr/lib/libpcreposix.so.0 # library only AiCloud used
+/usr/lib/libpcreposix.so.0.0.7 # library only AiCloud used
+/usr/lib/libsmartsync_api.so # AiCloud
+/usr/lib/libsmbclient.so # library only AiCloud used
+/usr/lib/libsmbclient.so.0 # library only AiCloud used
+/usr/lib/mod_access.so # AiCloud web server
+/usr/lib/mod_aicloud_auth.so # AiCloud web server
+/usr/lib/mod_aicloud_invite.so # AiCloud web server
+/usr/lib/mod_aicloud_sharelink.so # AiCloud web server
+/usr/lib/mod_aidisk_access.so # AiCloud web server
+/usr/lib/mod_alias.so # AiCloud web server
+/usr/lib/mod_auth.so # AiCloud web server
+/usr/lib/mod_captive_portal_uam.so # AiCloud web server
+/usr/lib/mod_compress.so # AiCloud web server
+/usr/lib/mod_create_captcha_image.so # AiCloud web server
+/usr/lib/mod_dirlisting.so # AiCloud web server
+/usr/lib/mod_indexfile.so # AiCloud web server
+/usr/lib/mod_query_field_json.so # AiCloud web server
+/usr/lib/mod_smbdav.so # AiCloud web server
+/usr/lib/mod_staticfile.so # AiCloud web server
+/usr/lib/mod_webdav.so # AiCloud web server
+/usr/lighttpd/ # AiCloud web pages
+/usr/sbin/asuswebstorage # AiCloud
+/usr/sbin/dropbox_client # AiCloud
+/usr/sbin/ftpclient # AiCloud
+/usr/sbin/google_client # AiCloud
+/usr/sbin/inotify # AiCloud
+/usr/sbin/lighttpd # AiCloud web server
+/usr/sbin/lighttpd-arpping # AiCloud web server
+/usr/sbin/lighttpd-monitor # AiCloud web server
+/usr/sbin/sambaclient # AiCloud
+/usr/sbin/uamsrv # AiCloud
+/usr/sbin/usbclient # AiCloud
+/usr/sbin/webdav_client # AiCloud
+/www/aicloud_qis.asp # AiCloud page of the web interface
+/www/cloud_main.asp # AiCloud page of the web interface
+/www/cloud_router_sync.asp # AiCloud page of the web interface
+/www/cloud_settings.asp # AiCloud page of the web interface
+/www/cloud_status.asp # AiCloud page of the web interface
+/www/cloud_sync.asp # AiCloud page of the web interface
+/www/cloud_syslog.asp # AiCloud page of the web interface
+/www/images/aicloud_logo.png # AiCloud page of the web interface
+/www/images/cloudsync/ # pictures of the AiCloud pages
+/www/update_cloudstatus.asp # AiCloud page of the web interface

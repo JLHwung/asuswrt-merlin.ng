@@ -1748,6 +1748,7 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char 
 	if (is_nat_enabled() && !illegal_ipv4_address(nvram_safe_get("dmz_ip")))
 	{
 		fprintf(fp, "-A VSERVER -j LOCALSRV\n");
+#ifdef RTCONFIG_WEBDAV
 		if (nvram_match("webdav_aidisk", "1")) {
 			int port;
 
@@ -1760,12 +1761,14 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char 
 				port = 8082;
 			fprintf(fp, "-A LOCALSRV -p tcp -m tcp --dport %d -j DNAT --to-destination %s:%d\n", port, lan_ip, port);
 		}
+#endif
 
 		fprintf(fp, "-A VSERVER -j DNAT --to %s\n", nvram_safe_get("dmz_ip"));
 	}
 #else
 	if (is_nat_enabled() && dmz_enabled()) {
 		fprintf(fp, "-A VSERVER -j LOCALSRV\n");
+#ifdef RTCONFIG_WEBDAV
 		if (nvram_match("webdav_aidisk", "1")) {
 			int port;
 
@@ -1778,6 +1781,7 @@ void nat_setting(char *wan_if, char *wan_ip, char *wanx_if, char *wanx_ip, char 
 				port = 8082;
 			fprintf(fp, "-A LOCALSRV -p tcp -m tcp --dport %d -j DNAT --to-destination %s:%d\n", port, lan_ip, port);
 		}
+#endif
 
 		if (get_nr_wan_unit() == 2 && nvram_match("wans_mode", "lb")) {
 			/* dualwan + load-balance */
@@ -2151,6 +2155,7 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
 	if (is_nat_enabled() && !illegal_ipv4_address(nvram_safe_get("dmz_ip")))
 	{
 		fprintf(fp, "-A VSERVER -j LOCALSRV\n");
+#ifdef RTCONFIG_WEBDAV
 		if (nvram_match("webdav_aidisk", "1")) {
 			int port;
 
@@ -2163,6 +2168,7 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
 				port = 8082;
 			fprintf(fp, "-A LOCALSRV -p tcp -m tcp --dport %d -j DNAT --to-destination %s:%d\n", port, lan_ip, port);
 		}
+#endif
 
 		fprintf(fp, "-A VSERVER -j DNAT --to %s\n", nvram_safe_get("dmz_ip"));
 	}
@@ -2170,6 +2176,7 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
 	if (is_nat_enabled() && dmz_enabled()) {
 		fprintf(fp, "-A VSERVER -j LOCALSRV\n");
 
+#ifdef RTCONFIG_WEBDAV
 		if (nvram_match("webdav_aidisk", "1")) {
 			int port;
 
@@ -2182,6 +2189,7 @@ void nat_setting2(char *lan_if, char *lan_ip, char *logaccept, char *logdrop)	//
 				port = 8082;
 			fprintf(fp, "-A LOCALSRV -p tcp -m tcp --dport %d -j DNAT --to-destination %s:%d\n", port, lan_ip, port);
 		}
+#endif
 
 		for(unit = WAN_UNIT_FIRST; unit < wan_max_unit; ++unit){
 			int i;
