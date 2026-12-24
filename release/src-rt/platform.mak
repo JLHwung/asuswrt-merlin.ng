@@ -154,6 +154,7 @@ define platformKernelConfig
 				cp -f $(SRCBASE)/router/ctf_arm/bcm6_up/ctf.* $(SRCBASE)/router/ctf_arm/linux/; \
 			else \
 				cp -f $(SRCBASE)/router/ctf_arm/bcm6/ctf.* $(SRCBASE)/router/ctf_arm/linux/; \
+				python3 $(SRCBASE)/router/ctf_arm/fix-bridge-unregister.py $(SRCBASE)/router/ctf_arm/linux/ctf.o || exit 1; \
 			fi; \
 		fi; \
 		if [ "$(DPSTA)" = "y" ]; then \
