@@ -180,7 +180,7 @@ static int llmnr_send_response(struct endpoint *ep,
 
 	/* process all labels in question section */
 	in_name_p = &in[12];
-	while (*in_name_p > 0) {
+	while (in_name_p < in + inlen && *in_name_p > 0) {
 		/*
 		 * not supporting message compression
 		 * see section 4.1.4 of RFC 1035
@@ -188,6 +188,27 @@ static int llmnr_send_response(struct endpoint *ep,
 		if (*in_name_p >= 0xC0) {
 			DEBUG(1, L, "llmnr: message compression not "
 				  "supported");
+			free(in_name);
+			return -1;
+		}
+
+		/*
+		 * A DNS label is capped at 63 octets (RFC 1035 sec 3.1),
+		 * which is also all that in_label can hold.
+		 */
+		if (*in_name_p > 63) {
+			DEBUG(1, L, "llmnr: label length %u exceeds 63",
+				  *in_name_p);
+			free(in_name);
+			return -1;
+		}
+
+		/*
+		 * Ensure the label (length byte + data) stays within the
+		 * received packet before reading it (OOB read guard).
+		 */
+		if (in_name_p + 1 + *in_name_p > in + inlen) {
+			DEBUG(1, L, "llmnr: label extends past packet end");
 			free(in_name);
 			return -1;
 		}
@@ -214,6 +235,17 @@ static int llmnr_send_response(struct endpoint *ep,
 
 	DEBUG(2, L, "llmnr: name in query %s (length: %zu)", in_name,
 		   in_name_len);
+
+	/*
+	 * qtype/qclass follow the terminating zero label as 4 octets
+	 * (in_name_p[1..4]); make sure they are within the packet
+	 * before reading (OOB read guard).
+	 */
+	if (in_name_p + 4 >= in + inlen) {
+		DEBUG(1, L, "llmnr: question section truncated");
+		free(in_name);
+		return -1;
+	}
 
 	/*
 	 * this implementation only supports questions of type A
