@@ -2683,7 +2683,7 @@ ej_wl_status_qtn_array(int eid, webs_t wp, int argc, char_t **argv, const char *
 	char *line;
 	int found, foundipv6 = 0;
 	char ipentry[42], macentry[18];
-	char hostnameentry[32], tmp[16];
+	char hostnameentry[65], tmp[33];
 
 	if (!rpc_qtn_ready())
 		return retval;
@@ -2776,8 +2776,12 @@ ej_wl_status_qtn_array(int eid, webs_t wp, int argc, char_t **argv, const char *
 				}
 				if (leaselistptr) free(leaselistptr);
 
-				if ((found) && (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0 ))
-					strncpy(hostnameentry, tmp, sizeof(hostnameentry));
+				if (found >= 2) {
+					/* dnsmasq accepts any printable char before '@' in client hostnames */
+					replace_chars(tmp, JS_UNSAFE_CHARS, '_');
+					if (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0)
+						strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
+				}
 
 				if (found == 0) {
 					// Not in arplist nor in leaselist

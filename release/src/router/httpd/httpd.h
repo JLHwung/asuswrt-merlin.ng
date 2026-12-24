@@ -135,6 +135,9 @@ struct REPLACE_ODMPID_S {
 #define MIME_EXCEPTION_MAINPAGE 	1<<3
 #define CHECK_REFERER	1
 
+/* Chars that could break out of an inline <script> block */
+#define JS_UNSAFE_CHARS "<>&\"'\\\r"
+
 #define SERVER_NAME "httpd/2.0"
 #define SERVER_PORT 80
 #define PROTOCOL "HTTP/1.0"

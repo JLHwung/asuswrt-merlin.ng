@@ -1753,6 +1753,7 @@ extern const char *find_word(const char *buffer, const char *word);
 extern int remove_word(char *buffer, const char *word);
 extern void trim_space(char *str);
 extern int replace_char(char *str, const char from, const char to);
+extern void replace_chars(char *str, const char *chars, char replace);
 extern int str_escape_quotes(const char *output, const char *input, int outsize);
 extern void toLowerCase(char *str);
 extern void toUpperCase(char *str);

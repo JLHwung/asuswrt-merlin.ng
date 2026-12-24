@@ -328,6 +328,14 @@ int replace_char(char *str, const char from, const char to)
 	return 1;
 }
 
+/* Replace every occurrence of any char in chars */
+void replace_chars(char *str, const char *chars, char replace)
+{
+	for (; *str; str++)
+		if (strchr(chars, *str))
+			*str = replace;
+}
+
 /* Escape characters that could break a Javascript array */
 int str_escape_quotes(const char *output, const char *input, int outsize)
 {

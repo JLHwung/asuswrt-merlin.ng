@@ -5925,7 +5925,9 @@ ej_wl_status_array(int eid, webs_t wp, int argc, char_t **argv, int unit)
 			&& (nvram_get_int("wlc_band") == unit))
 			sprintf(prefix, "wl%d.%d_", unit, 1);
 #endif
-		ret += websWrite(wp, "\"Repeater ( SSID local: %s )\"", nvram_safe_get(strcat_r(prefix, "ssid", tmp)));
+		/* An SSID can hold up to 32 chars, each of which may need escaping */
+		str_escape_quotes(hostnameentry, nvram_safe_get(strcat_r(prefix, "ssid", tmp)), sizeof(hostnameentry));
+		ret += websWrite(wp, "\"Repeater ( SSID local: %s )\"", hostnameentry);
 	}
 #ifdef RTCONFIG_PROXYSTA
 	else if (nvram_match(strcat_r(prefix, "mode", tmp), "psta"))
@@ -6083,8 +6085,12 @@ sta_list:
 			}
 			if (leaselistptr) free(leaselistptr);
 
-			if ((found) && (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0 ))
-				strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
+			if (found >= 2) {
+				/* dnsmasq accepts any printable char before '@' in client hostnames */
+				replace_chars(tmp, JS_UNSAFE_CHARS, '_');
+				if (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0)
+					strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
+			}
 
 			switch (found) {
 			case 0:	// Not in arplist nor in leaselist
@@ -6250,8 +6256,12 @@ sta_list:
 					}
 					if (leaselistptr) free(leaselistptr);
 
-					if ((found) && (str_escape_quotes(hostnameentry, tmp,sizeof(hostnameentry)) == 0 ))
-						strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
+					if (found >= 2) {
+						/* dnsmasq accepts any printable char before '@' in client hostnames */
+						replace_chars(tmp, JS_UNSAFE_CHARS, '_');
+						if (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0)
+							strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
+					}
 
 					switch (found) {
 					case 0:	// Not in arplist nor in leaselist
