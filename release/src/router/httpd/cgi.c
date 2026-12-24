@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <errno.h>    //Viz
+#include <ctype.h>
 #include <stdarg.h>   //Viz add 2010.08
 #ifdef BCMDBG
 #include <assert.h>
@@ -67,9 +68,13 @@ unescape(char *s)
 	while ((s = strpbrk(s, "%+"))) {
 		/* Parse %xx */
 		if (*s == '%') {
-			sscanf(s + 1, "%02x", &c);
-			*s++ = (char) c;
-			strlcpy(s, s + 2, strlen(s) + 1);
+			/* Leave anything else as is: skipping two chars could go past the end */
+			if (isxdigit((unsigned char) s[1]) && isxdigit((unsigned char) s[2])) {
+				sscanf(s + 1, "%02x", &c);
+				*s++ = (char) c;
+				memmove(s, s + 2, strlen(s + 2) + 1);	/* including the '\0' */
+			} else
+				s++;
 		}
 		/* Space is special */
 		else if (*s == '+')
@@ -170,11 +175,16 @@ init_cgi(char *query)
 	hcreate_r(nel, &htab);
 
 	for (q = query; q < (query + len);) {
+		/* Find the next assignment before unescape() shrinks this one,
+		 * or its leftover bytes would be parsed as another assignment.
+		 * %00 can also embed a NUL. */
+		char *next = q + strlen(q) + 1;
+
 		/* Unescape each assignment */
 		unescape(name = value = q);
 
 		/* Skip to next assignment */
-		for (q += strlen(q); q < (query + len) && !*q; q++);
+		q = next;
 
 		/* Assign variable */
 		name = strsep(&value, "=");
