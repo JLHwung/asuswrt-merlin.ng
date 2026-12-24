@@ -174,6 +174,9 @@ static int btn_count_setup_second = 0;
 static int btn_pressed_toggle_radio = 0;
 #endif
 static long ddns_update_timer = 0;
+#ifdef RTCONFIG_NTPD
+static long ntpd_timer = 0;
+#endif
 
 #if defined(RTCONFIG_WIRELESS_SWITCH) && defined(RTCONFIG_DSL)
 // for WLAN sw init, only for slide switch
@@ -7497,6 +7500,17 @@ wdp:
 #endif
 
 	check_hour_monitor_service();
+
+#ifdef RTCONFIG_NTPD
+	/* ntpd can stop answering clients after some days */
+	if (!nvram_get_int("ntpd_enable"))
+		ntpd_timer = 0;
+	else if (++ntpd_timer >= DAY_PERIOD) {
+		ntpd_timer = 0;
+		logmessage("ntpd", "Daily service restart");
+		notify_rc("restart_ntpd");
+	}
+#endif
 
 #if 0 //#if defined(RTCONFIG_TOR) && (defined(RTCONFIG_JFFS2) || defined(RTCONFIG_BRCM_NAND_JFFS2))
 	if (nvram_get_int("Tor_enable"))
