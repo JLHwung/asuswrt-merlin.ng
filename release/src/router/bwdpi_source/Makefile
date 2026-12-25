@@ -178,6 +178,9 @@ install:
 	# [INSTALL] prebuild into RC_INDEP
 	-@mkdir RC_INDEP
 	-@cp -f prebuild$(BCMEX)$(EX7)$(QTN)/* RC_INDEP/
+ifeq ($(RTCONFIG_QTN),y)
+	@python3 fix-tls-record-leak.py RC_INDEP/tdts.ko
+endif
 ifeq ($(HND_ROUTER),y)
 	@echo "start to install bwdpi_source into 94908HND"
 	@install -d $(INSTALLDIR)/usr/bwdpi/
