@@ -5138,7 +5138,8 @@ void refresh_ntpc(void)
 
 #ifdef RTCONFIG_NTPD
 	/* TODO: refresh ntpd with signal */
-	stop_ntpd();
+	/* start_ntpd() stops the running one. A separate stop request could
+	 * be carried out after the start request was dropped as timed out. */
 	start_ntpd();
 #else
 	stop_ntpc();
